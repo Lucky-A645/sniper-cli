@@ -2,7 +2,36 @@
 
 A 100% local, zero-account, **zero-runtime-dependency** terminal agentic coding CLI built in TypeScript (ESM) for Node.js 20+.
 
-Works across **Linux, macOS, Windows, and Termux (Android)** using only Node built-ins and native `fetch`.
+Works across **Windows (CMD & PowerShell), macOS, Linux, and Termux (Android)** using only Node built-ins and native `fetch`.
+
+## 1-Command Install
+
+Requires **Node.js `>= 20.0.0`** and **Git** (no `git clone` needed):
+
+```bash
+npm install -g github:Lucky-A645/sniper-cli
+```
+
+*(On npm 12+, allow the `prepare` build script with `npm install -g --allow-scripts=sniper-cli github:Lucky-A645/sniper-cli`.)*
+
+Then run from any project folder:
+
+```bash
+sniper
+```
+
+On first run, `sniper` launches the 30-second interactive setup (preset or custom base URL -> key -> live `/models` fetch -> ping test -> optional backup provider). Run `sniper --setup` anytime to add more providers.
+
+### Platform Compatibility
+
+Every platform uses the exact same `npm install -g github:Lucky-A645/sniper-cli` and `sniper` flow:
+
+| Platform | Prerequisites | Notes |
+| :--- | :--- | :--- |
+| **Windows (CMD & PowerShell)** | Node.js 20+ & Git for Windows | Run the install command in CMD or PowerShell. Uses `taskkill /T /F` for subprocess tree cleanup on timeouts; POSIX `chmod` steps are skipped automatically. |
+| **macOS** | Node.js 20+ & Git | Full POSIX vault permissions (`0700`/`0600`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
+| **Linux** | Node.js 20+ & Git | Full POSIX vault permissions (`0700`/`0600`), executable bin (`0755`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
+| **Termux (Android)** | `pkg install nodejs git` | Zero native addons or runtime packages. Optional local media tools: `pkg install ffmpeg` and `pip install edge-tts`. |
 
 ## Key Features
 
@@ -15,32 +44,6 @@ Works across **Linux, macOS, Windows, and Termux (Android)** using only Node bui
 - **Smart Token Diet & Checkpoints:** Saves per-project checkpoints under `~/.sniper-cli/checkpoints/` after every step for `/resume`, and compresses stale turns automatically (or manually via `/compact`).
 - **Free-Model Resilience:** Uses native `tool_calls` first and automatically downgrades to a strict JSON-block fallback parser if a provider rejects `tools` schemas.
 - **Zero-Dep MCP Connectors:** Built-in JSON-RPC 2.0 client supporting both local `stdio` servers (`shell: false`) and remote Streamable `http`/SSE connectors.
-
-## 30-Second Setup
-
-Requires **Node.js `>= 20.0.0`**.
-
-```bash
-npm install
-npm run build
-npm link
-```
-
-Run `sniper` in any project folder to launch the interactive first-run setup (preset or custom base URL -> key -> live `/models` fetch -> ping test -> optional backup provider). Run `sniper --setup` anytime to add more providers.
-
-To run without linking globally:
-
-```bash
-node dist/src/index.js
-# or directly on POSIX (postbuild sets mode 0755):
-./dist/src/index.js
-```
-
-## Platform Notes
-
-- **Linux / macOS:** Full POSIX vault permissions (`0700`/`0600`), executable `dist/src/index.js` (`0755`), detached process-group timeout termination, and `*`-masked TTY secret input.
-- **Termux (Android):** Zero native addons or runtime packages — install Node.js 20+ via `pkg install nodejs` and run `npm install && npm run build && npm link`. Optional local media tools install cleanly via `pkg install ffmpeg` and `pip install edge-tts`.
-- **Windows:** Uses `taskkill /T /F` for subprocess tree cleanup on timeouts. POSIX `chmod` steps are skipped automatically on `win32`; use `npm link` or `node dist/src/index.js`.
 
 ## Modes
 
@@ -127,6 +130,8 @@ Manage connectors interactively with `/mcp add` or edit `~/.sniper-cli/config.js
 - Use `/mcp test <name>` to verify connectivity and inspect discovered tools without exposing secrets.
 
 ## Development & Tests
+
+*Contributors only:* `git clone https://github.com/Lucky-A645/sniper-cli.git && cd sniper-cli && npm install`
 
 ```bash
 npm run typecheck   # tsc --noEmit
