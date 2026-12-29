@@ -14,6 +14,7 @@ import type { McpManager } from './mcp.js';
 import type { ExecProbe, MediaExpectation } from './radar.js';
 import { smartRead } from './reader.js';
 import type { ImmortalShield } from './shield.js';
+import type { ToolEventKind } from './ui.js';
 import { saveCheckpoint, type CheckpointState, type TokenUsage } from './vault.js';
 
 export interface OrchestratorOptions {
@@ -29,6 +30,7 @@ export interface OrchestratorOptions {
   checkpoint?: CheckpointState;
   vaultDir?: string;
   onEvent?: (msg: string) => void;
+  onToolEvent?: (kind: ToolEventKind, title: string, detail?: string, ok?: boolean) => void;
   onDiff?: (diff: string) => void;
   color?: boolean;
   probe?: ExecProbe;
@@ -185,9 +187,11 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   opts.onEvent?.(
     `[Stage 0] Contract locked: ${totalItems} items (${checklist.mustHaves.length} must-haves, ${checklist.exclusions.length} exclusions, ${checklist.checks.length} checks)`,
   );
+  opts.onToolEvent?.('stage', 'Stage 0 · Contract Lock', `${totalItems} item(s)`, true);
 
   // Stage 1: Lazy Senior Builder
   opts.onEvent?.('[Stage 1] Running builder loop...');
+  opts.onToolEvent?.('stage', 'Stage 1 · Builder');
   const builderTask = `${opts.task}\n\n${formatChecklistPrompt(checklist)}`;
   const stage1Res = await runAgentLoop({
     projectRoot: opts.projectRoot,
@@ -200,6 +204,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     checkpoint: opts.checkpoint,
     vaultDir: opts.vaultDir,
     onEvent: opts.onEvent,
+    onToolEvent: opts.onToolEvent,
     onDiff: opts.onDiff,
     color: opts.color,
     mcp: opts.mcp,
@@ -221,6 +226,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   if (stage2Scan.buildStatus === 'failed') buildTestStatus = 'failed';
   else if (stage2Scan.buildStatus === 'passed' && buildTestStatus === 'skipped') buildTestStatus = 'passed';
   opts.onEvent?.(`[Stage 2] Scanned ${stage2Scan.filesScanned} files (${stage2Scan.findings.length} findings)`);
+  opts.onToolEvent?.('stage', 'Stage 2 · Zero-Token Scan', `${stage2Scan.filesScanned} files, ${stage2Scan.findings.length} finding(s)`, stage2Scan.findings.length === 0);
 
   // Stage 3: Red-Team Hacker Pass
   const projectFiles = await listSourceFiles(opts.projectRoot, { includeTests: false });
@@ -237,6 +243,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
 
   if (orderedSecFiles.length > 0 || stage2Scan.findings.length > 0) {
     opts.onEvent?.(`[Stage 3] Red-Team pass on ${orderedSecFiles.length} security-critical file(s)...`);
+    opts.onToolEvent?.('stage', 'Stage 3 · Red-Team', `${orderedSecFiles.length} security-critical file(s)`);
     const secContext = await buildRedTeamContext(opts.projectRoot, orderedSecFiles);
     const stage2Summary = stage2Scan.findings.length > 0
       ? stage2Scan.findings.slice(0, 20).map((f) => `- ${f.file}:${f.line} [${f.severity}/${f.category}] ${f.message}`).join('\n')
@@ -263,6 +270,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
 
     if (stage2Keys.size > 0 || uniqueRed.length > 0) {
       opts.onEvent?.(`[Stage 3] Patching ${securityFindingsFound} unique security finding(s)...`);
+      opts.onToolEvent?.('stage', 'Stage 3 · Security Patch', `${securityFindingsFound} unique finding(s)`);
       const patchLines = [
         ...stage2Scan.findings.slice(0, 20).map((f) => `- ${f.file}:${f.line} [${f.category}] ${f.message}`),
         ...uniqueRed.slice(0, 15).map((f) => `- ${f.file}${f.line > 0 ? `:${f.line}` : ''}: ${f.issue} -> ${f.fix}`),
@@ -277,6 +285,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
         confirm: opts.confirm,
         vaultDir: opts.vaultDir,
         onEvent: opts.onEvent,
+        onToolEvent: opts.onToolEvent,
         onDiff: opts.onDiff,
         color: opts.color,
         mcp: opts.mcp,
@@ -304,9 +313,11 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     }
   } else {
     opts.onEvent?.('[Stage 3] Skipped Red-Team pass (no security-critical files or Stage 2 findings).');
+    opts.onToolEvent?.('stage', 'Stage 3 · Red-Team', 'skipped (clean)', true);
   }
 
   // Stage 4: The Bouncer
+  opts.onToolEvent?.('stage', 'Stage 4 · Bouncer', `max ${opts.maxBouncerRounds ?? 2} round(s)`);
   const bouncer = await runBouncerAudit({
     projectRoot: opts.projectRoot,
     task: opts.task,
@@ -358,6 +369,7 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     summary: '',
   };
   card.summary = formatScorecard(card);
+  opts.onToolEvent?.('stage', 'Stage 5 · Scorecard', card.ok ? 'PASS' : 'FAIL', card.ok);
   opts.onEvent?.(card.summary);
 
   if (opts.checkpoint) {

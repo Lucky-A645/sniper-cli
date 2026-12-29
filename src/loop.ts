@@ -7,6 +7,7 @@ import { applyPatch, writeNewFile } from './patcher.js';
 import { smartRead, trimErrorLog } from './reader.js';
 import { globFiles, grepRepo, loadProjectMemory } from './search.js';
 import type { ChatResponse, ImmortalShield } from './shield.js';
+import type { ToolEventKind } from './ui.js';
 import { saveCheckpoint, type AgentMode, type CheckpointState, type TokenUsage } from './vault.js';
 
 export type StackKind = 'web' | 'node' | 'python' | 'android' | 'unknown';
@@ -35,6 +36,7 @@ export interface LoopOptions {
   checkpoint?: CheckpointState;
   vaultDir?: string;
   onEvent?: (msg: string) => void;
+  onToolEvent?: (kind: ToolEventKind, title: string, detail?: string, ok?: boolean) => void;
   onDiff?: (diff: string) => void;
   color?: boolean;
   planOnly?: boolean;
@@ -413,6 +415,10 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
     );
   };
 
+  const emitTool = (kind: ToolEventKind, title: string, detail?: string, ok?: boolean): void => {
+    opts.onToolEvent?.(kind, title, detail, ok);
+  };
+
   while (checkpoint.step < maxSteps) {
     checkpoint.step += 1;
     opts.onEvent?.(`Step ${checkpoint.step}/${maxSteps} (${opts.mode})`);
@@ -425,6 +431,7 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
       if (toolsSupported && isToolUnsupported(err)) {
         toolsSupported = false;
         opts.onEvent?.('Native tools rejected (HTTP 400); switching to JSON-block mode');
+        emitTool('warn', 'JSON fallback', 'HTTP 400 rejecting native tools');
         res = await opts.shield.chat({ messages: checkpoint.messages, checkpoint, ...vaultOpt });
       } else {
         await persist('failed');
@@ -450,6 +457,7 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
     const toolCallId = firstToolCallId(res);
     const action = parseActionFromResponse(res, mcpNames);
     if (!action) {
+      emitTool('warn', 'Invalid action', 'expected JSON tool call', false);
       pushFeedback('Invalid action. Reply with one JSON object: {"tool":"read|patch|write_new|glob|grep|run|done",...}.', toolCallId);
       await persist('running');
       continue;
@@ -457,15 +465,20 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
 
     if (action.tool === 'done') {
       if (opts.planOnly) {
+        emitTool('done', 'Plan ready', 'read-only — no files edited', true);
         const result = await finish(true, action.summary, 'skipped');
         return { ...result, plan: action.summary, filesChanged: [] };
       }
       const verifyCmds = opts.mode === 'fast' ? [] : [stack.buildCmd, stack.testCmd].filter((c): c is string => c !== undefined);
-      if (verifyCmds.length === 0) return finish(true, action.summary, 'skipped');
+      if (verifyCmds.length === 0) {
+        emitTool('done', 'Done', action.summary, true);
+        return finish(true, action.summary, 'skipped');
+      }
 
       let failedMsg: string | undefined;
       for (const cmd of verifyCmds) {
         opts.onEvent?.(`Verifying: ${cmd}`);
+        emitTool('run', 'Verify', cmd);
         const exec = await executeGuarded(cmd, { cwd: opts.projectRoot, confirm: opts.confirm });
         if (exec.blocked || exec.deniedByUser || exec.timedOut || exec.exitCode !== 0) {
           const trimmed = trimErrorLog([exec.stderr, exec.stdout].filter(Boolean).join('\n'));
@@ -474,9 +487,13 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
           break;
         }
       }
-      if (!failedMsg) return finish(true, action.summary, 'passed');
+      if (!failedMsg) {
+        emitTool('done', 'Verified', action.summary, true);
+        return finish(true, action.summary, 'passed');
+      }
 
       opts.onEvent?.(`Verification failed: ${lastError}`);
+      emitTool('error', 'Verify failed', lastError, false);
       if (retriesUsed >= maxRetries) return finish(false, `Verification failed after ${retriesUsed} retries: ${lastError}`, 'failed');
       retriesUsed += 1;
       pushFeedback(`${failedMsg}\n(Retry ${retriesUsed}/${maxRetries})`, toolCallId, 'done');
@@ -488,6 +505,7 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
       opts.planOnly &&
       (action.tool === 'patch' || action.tool === 'write_new' || action.tool === 'run' || (action.tool === 'mcp' && !mcpByFull.get(action.fullName)?.trusted))
     ) {
+      emitTool('warn', 'Blocked (/plan)', action.tool === 'mcp' ? action.fullName : action.tool, false);
       pushFeedback(PLAN_BLOCK_MSG, toolCallId, action.tool === 'mcp' ? action.fullName : action.tool);
       await persist('running');
       continue;
@@ -499,36 +517,46 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
           ...(action.startLine !== undefined ? { startLine: action.startLine } : {}),
           ...(action.endLine !== undefined ? { endLine: action.endLine } : {}),
         });
+        emitTool('read', action.path, action.startLine !== undefined ? `L${action.startLine}-${action.endLine ?? ''}` : undefined, true);
         pushFeedback(JSON.stringify(result), toolCallId, 'read');
       } else if (action.tool === 'glob') {
         const result = await globFiles(opts.projectRoot, action.pattern);
+        emitTool('glob', action.pattern, `${result.matches.length} file(s)`, true);
         pushFeedback(JSON.stringify(result), toolCallId, 'glob');
       } else if (action.tool === 'grep') {
         const result = await grepRepo(opts.projectRoot, action.query, {
           ...(action.glob !== undefined ? { glob: action.glob } : {}),
           ...(action.ignoreCase !== undefined ? { ignoreCase: action.ignoreCase } : {}),
         });
+        emitTool('grep', action.query, `${result.matches.length} match(es)`, true);
         pushFeedback(JSON.stringify(result), toolCallId, 'grep');
       } else if (action.tool === 'mcp') {
         if (!opts.mcp) {
+          emitTool('error', action.fullName, 'MCP not configured', false);
           pushFeedback('MCP manager is not configured.', toolCallId, action.fullName);
         } else {
           const result = await opts.mcp.callTool(action.fullName, action.args, { confirm: opts.confirm });
           const safe = result.content.length > 4000 ? { ...result, content: `${result.content.slice(0, 4000)}\n... (truncated)` } : result;
+          emitTool('mcp', action.fullName, result.ok ? 'ok' : (result.error ?? (result.deniedByUser ? 'denied' : 'failed')), result.ok);
           pushFeedback(JSON.stringify(safe), toolCallId, action.fullName);
         }
       } else if (action.tool === 'patch') {
         const result = await applyPatch(opts.projectRoot, action.path, action.target, action.replacement, { color: opts.color });
         filesChanged.add(result.relPath);
+        emitTool('patch', result.relPath, undefined, true);
         opts.onDiff?.(result.diff);
         pushFeedback(`Patched ${result.relPath}`, toolCallId, 'patch');
       } else if (action.tool === 'write_new') {
         const result = await writeNewFile(opts.projectRoot, action.path, action.content, { color: opts.color });
         filesChanged.add(result.relPath);
+        emitTool('write_new', result.relPath, undefined, true);
         opts.onDiff?.(result.diff);
         pushFeedback(`Created ${result.relPath}`, toolCallId, 'write_new');
       } else {
         const exec = await executeGuarded(action.command, { cwd: opts.projectRoot, confirm: opts.confirm });
+        const runOk = !exec.blocked && !exec.deniedByUser && !exec.timedOut && exec.exitCode === 0;
+        const runDetail = exec.blocked ? 'blocked' : exec.deniedByUser ? 'denied' : exec.timedOut ? 'timeout' : runOk ? 'ok' : `exit ${exec.exitCode}`;
+        emitTool('run', action.command, runDetail, runOk);
         if (exec.blocked || exec.deniedByUser) {
           pushFeedback(exec.stderr || 'Command blocked by firewall.', toolCallId, 'run');
         } else if (exec.timedOut || exec.exitCode !== 0) {
@@ -540,7 +568,9 @@ export async function runAgentLoop(opts: LoopOptions): Promise<LoopResult> {
         }
       }
     } catch (err) {
-      pushFeedback(`Tool error (${action.tool}): ${err instanceof Error ? err.message : String(err)}`, toolCallId, action.tool);
+      const msg = err instanceof Error ? err.message : String(err);
+      emitTool('error', action.tool, msg, false);
+      pushFeedback(`Tool error (${action.tool}): ${msg}`, toolCallId, action.tool);
     }
     await persist('running');
   }

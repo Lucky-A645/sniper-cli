@@ -6,6 +6,7 @@ import {
   type ChatMessage,
   type CheckpointState,
   type ProviderConfig,
+  type ProviderProtocol,
   type TokenUsage,
 } from './vault.js';
 
@@ -310,18 +311,378 @@ function extractUsage(
       typeof rawUsage.completion_tokens === 'number' ? rawUsage.completion_tokens : undefined;
     const total = typeof rawUsage.total_tokens === 'number' ? rawUsage.total_tokens : undefined;
     if (prompt !== undefined && completion !== undefined) {
-      return {
-        prompt,
-        completion,
-        total: total ?? prompt + completion,
-      };
+      return { prompt, completion, total: total ?? prompt + completion };
     }
   }
   const prompt = estimateMessagesTokens(messages);
-  const completion = estimateTokens(
-    toolCalls ? `${content}${JSON.stringify(toolCalls)}` : content,
-  );
+  const completion = estimateTokens(toolCalls ? `${content}${JSON.stringify(toolCalls)}` : content);
   return { prompt, completion, total: prompt + completion };
+}
+
+const ANTHROPIC_VERSION = '2023-06-01';
+const GEMINI_STRIP_SCHEMA_KEYS = new Set([
+  '$schema',
+  '$id',
+  '$defs',
+  'definitions',
+  'additionalProperties',
+  'const',
+  'default',
+  'strict',
+  'examples',
+]);
+
+function stripTrailingV1(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+function resolveGeminiBaseUrl(baseUrl: string): string {
+  const norm = baseUrl.replace(/\/+$/, '');
+  return /\/v1(?:beta|alpha)?$/i.test(norm) ? norm : `${norm}/v1beta`;
+}
+
+function addHeaderSecrets(headers: Record<string, string> | undefined, add: (v: string) => void): void {
+  if (!headers) return;
+  for (const val of Object.values(headers)) {
+    add(val);
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(val.trim());
+    if (bearerMatch?.[1]) add(bearerMatch[1]);
+  }
+}
+
+function sanitizeGeminiSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map((item) => sanitizeGeminiSchema(item));
+  if (!isPlainObject(schema)) return schema;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(schema)) {
+    if (GEMINI_STRIP_SCHEMA_KEYS.has(key)) continue;
+    if (key === 'properties' && isPlainObject(val)) {
+      const props: Record<string, unknown> = {};
+      for (const [propName, propSchema] of Object.entries(val)) {
+        props[propName] = sanitizeGeminiSchema(propSchema);
+      }
+      out.properties = props;
+      continue;
+    }
+    out[key] = sanitizeGeminiSchema(val);
+  }
+  return out;
+}
+
+function parseToolArgs(rawArgs: unknown): Record<string, unknown> {
+  if (isPlainObject(rawArgs)) return rawArgs;
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs);
+      if (isPlainObject(parsed)) return parsed;
+    } catch (err) {
+      return err instanceof SyntaxError ? {} : {};
+    }
+  }
+  return {};
+}
+
+function extractOpenAiToolFn(
+  tool: unknown,
+): { name: string; description: string; parameters?: Record<string, unknown> } | null {
+  if (!isPlainObject(tool)) return null;
+  const fn = isPlainObject(tool.function) ? tool.function : undefined;
+  if (!fn || typeof fn.name !== 'string' || !fn.name.trim()) return null;
+  return {
+    name: fn.name,
+    description: typeof fn.description === 'string' ? fn.description : '',
+    ...(isPlainObject(fn.parameters) ? { parameters: fn.parameters } : {}),
+  };
+}
+
+function extractToolCallMeta(
+  tc: unknown,
+  idx: number,
+): { id: string; name: string; args: Record<string, unknown> } | null {
+  if (!isPlainObject(tc) || !isPlainObject(tc.function)) return null;
+  const name = typeof tc.function.name === 'string' ? tc.function.name : '';
+  if (!name) return null;
+  const id = typeof tc.id === 'string' && tc.id.trim() ? tc.id : `call_${idx}_${name}`;
+  return { id, name, args: parseToolArgs(tc.function.arguments) };
+}
+
+interface RequestOptions {
+  temperature?: number;
+  maxTokens?: number;
+  tools?: unknown[];
+  responseFormat?: unknown;
+}
+
+function buildAnthropicBody(
+  model: string,
+  messages: ChatMessage[],
+  opts: RequestOptions,
+): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const out: Array<{ role: 'user' | 'assistant'; content: string | unknown[] }> = [];
+
+  const pushBlocks = (role: 'user' | 'assistant', blocks: unknown[]): void => {
+    if (blocks.length === 0) return;
+    const prev = out[out.length - 1];
+    if (prev && prev.role === role) {
+      const existing = Array.isArray(prev.content)
+        ? prev.content
+        : prev.content
+          ? [{ type: 'text', text: prev.content }]
+          : [];
+      prev.content = [...existing, ...blocks];
+    } else {
+      out.push({ role, content: blocks });
+    }
+  };
+
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content.trim()) systemParts.push(msg.content);
+    } else if (msg.role === 'user') {
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'user') {
+        pushBlocks('user', [{ type: 'text', text: msg.content }]);
+      } else {
+        out.push({ role: 'user', content: msg.content });
+      }
+    } else if (msg.role === 'tool') {
+      pushBlocks('user', [
+        { type: 'tool_result', tool_use_id: msg.tool_call_id ?? '', content: msg.content },
+      ]);
+    } else if (msg.role === 'assistant') {
+      const blocks: unknown[] = [];
+      if (msg.content) blocks.push({ type: 'text', text: msg.content });
+      if (Array.isArray(msg.tool_calls)) {
+        msg.tool_calls.forEach((tc, idx) => {
+          const meta = extractToolCallMeta(tc, idx);
+          if (meta) blocks.push({ type: 'tool_use', id: meta.id, name: meta.name, input: meta.args });
+        });
+      }
+      if (blocks.length === 1 && !Array.isArray(msg.tool_calls) && msg.content) {
+        const prev = out[out.length - 1];
+        if (prev && prev.role === 'assistant') pushBlocks('assistant', blocks);
+        else out.push({ role: 'assistant', content: msg.content });
+      } else {
+        pushBlocks('assistant', blocks);
+      }
+    }
+  }
+
+  const body: Record<string, unknown> = {
+    model,
+    max_tokens: opts.maxTokens ?? 4096,
+    messages: out,
+  };
+  if (systemParts.length > 0) body.system = systemParts.join('\n\n');
+  if (opts.temperature !== undefined) body.temperature = opts.temperature;
+  if (opts.tools && opts.tools.length > 0) {
+    const tools = opts.tools
+      .map((t) => extractOpenAiToolFn(t))
+      .filter((t): t is NonNullable<typeof t> => t !== null)
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        input_schema: t.parameters ?? { type: 'object', properties: {} },
+      }));
+    if (tools.length > 0) body.tools = tools;
+  }
+  return body;
+}
+
+function buildGeminiBody(messages: ChatMessage[], opts: RequestOptions): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
+  const callNamesById = new Map<string, string>();
+
+  const pushParts = (role: 'user' | 'model', parts: unknown[]): void => {
+    if (parts.length === 0) return;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role) prev.parts.push(...parts);
+    else contents.push({ role, parts: [...parts] });
+  };
+
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content.trim()) systemParts.push(msg.content);
+    } else if (msg.role === 'user') {
+      pushParts('user', [{ text: msg.content }]);
+    } else if (msg.role === 'assistant') {
+      const parts: unknown[] = [];
+      if (msg.content) parts.push({ text: msg.content });
+      if (Array.isArray(msg.tool_calls)) {
+        msg.tool_calls.forEach((tc, idx) => {
+          const meta = extractToolCallMeta(tc, idx);
+          if (!meta) return;
+          callNamesById.set(meta.id, meta.name);
+          parts.push({ functionCall: { name: meta.name, args: meta.args } });
+        });
+      }
+      pushParts('model', parts);
+    } else if (msg.role === 'tool') {
+      const fnName =
+        msg.name ?? (msg.tool_call_id ? callNamesById.get(msg.tool_call_id) : undefined) ?? 'tool';
+      pushParts('user', [{ functionResponse: { name: fnName, response: { content: msg.content } } }]);
+    }
+  }
+
+  const body: Record<string, unknown> = { contents };
+  if (systemParts.length > 0) {
+    body.systemInstruction = { parts: [{ text: systemParts.join('\n\n') }] };
+  }
+  const generationConfig: Record<string, unknown> = {};
+  if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
+  if (opts.maxTokens !== undefined) generationConfig.maxOutputTokens = opts.maxTokens;
+  if (Object.keys(generationConfig).length > 0) body.generationConfig = generationConfig;
+
+  if (opts.tools && opts.tools.length > 0) {
+    const declarations = opts.tools
+      .map((t) => extractOpenAiToolFn(t))
+      .filter((t): t is NonNullable<typeof t> => t !== null)
+      .map((t) => ({
+        name: t.name,
+        description: t.description,
+        ...(t.parameters ? { parameters: sanitizeGeminiSchema(t.parameters) } : {}),
+      }));
+    if (declarations.length > 0) body.tools = [{ functionDeclarations: declarations }];
+  }
+  return body;
+}
+
+function buildProviderRequest(
+  provider: ProviderConfig,
+  messages: ChatMessage[],
+  opts: RequestOptions,
+): { url: string; headers: Record<string, string>; body: Record<string, unknown>; protocol: ProviderProtocol } {
+  const protocol: ProviderProtocol = provider.protocol ?? 'openai';
+  const apiKey = provider.apiKey.trim();
+
+  if (protocol === 'anthropic') {
+    return {
+      protocol,
+      url: `${stripTrailingV1(provider.baseUrl)}/v1/messages`,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey.length > 0 ? { 'x-api-key': apiKey } : {}),
+        'anthropic-version': ANTHROPIC_VERSION,
+        ...provider.extraHeaders,
+      },
+      body: buildAnthropicBody(provider.model, messages, opts),
+    };
+  }
+
+  if (protocol === 'gemini') {
+    const cleanModel = provider.model.replace(/^models\//, '');
+    return {
+      protocol,
+      url: `${resolveGeminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(apiKey.length > 0 ? { 'x-goog-api-key': apiKey } : {}),
+        ...provider.extraHeaders,
+      },
+      body: buildGeminiBody(messages, opts),
+    };
+  }
+
+  const body: Record<string, unknown> = { model: provider.model, messages };
+  if (opts.temperature !== undefined) body.temperature = opts.temperature;
+  if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
+  if (opts.tools !== undefined) body.tools = opts.tools;
+  if (opts.responseFormat !== undefined) body.response_format = opts.responseFormat;
+  return {
+    protocol,
+    url: `${provider.baseUrl}/chat/completions`,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey.length > 0 ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...provider.extraHeaders,
+    },
+    body,
+  };
+}
+
+function parseProviderResponse(
+  protocol: ProviderProtocol,
+  json: unknown,
+  messages: ChatMessage[],
+): { content: string; toolCalls?: unknown[]; usage: TokenUsage } {
+  if (protocol === 'anthropic') {
+    const blocks = isPlainObject(json) && Array.isArray(json.content) ? json.content : [];
+    const textParts: string[] = [];
+    const toolCalls: unknown[] = [];
+    blocks.forEach((block, idx) => {
+      if (!isPlainObject(block)) return;
+      if (block.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      } else if (block.type === 'tool_use') {
+        const name = typeof block.name === 'string' ? block.name : '';
+        toolCalls.push({
+          id: typeof block.id === 'string' && block.id ? block.id : `ant_${idx}_${name}`,
+          type: 'function',
+          function: { name, arguments: JSON.stringify(block.input ?? {}) },
+        });
+      }
+    });
+    const content = textParts.join('');
+    const rawUsage = isPlainObject(json) && isPlainObject(json.usage) ? json.usage : undefined;
+    const prompt = typeof rawUsage?.input_tokens === 'number' ? rawUsage.input_tokens : undefined;
+    const completion =
+      typeof rawUsage?.output_tokens === 'number' ? rawUsage.output_tokens : undefined;
+    const usage =
+      prompt !== undefined && completion !== undefined
+        ? { prompt, completion, total: prompt + completion }
+        : extractUsage(undefined, messages, content, toolCalls.length > 0 ? toolCalls : undefined);
+    return { content, ...(toolCalls.length > 0 ? { toolCalls } : {}), usage };
+  }
+
+  if (protocol === 'gemini') {
+    const candidates = isPlainObject(json) && Array.isArray(json.candidates) ? json.candidates : [];
+    const first = isPlainObject(candidates[0]) ? candidates[0] : undefined;
+    const contentObj = first && isPlainObject(first.content) ? first.content : undefined;
+    const parts = contentObj && Array.isArray(contentObj.parts) ? contentObj.parts : [];
+    const textParts: string[] = [];
+    const toolCalls: unknown[] = [];
+    parts.forEach((part, idx) => {
+      if (!isPlainObject(part)) return;
+      if (typeof part.text === 'string') {
+        textParts.push(part.text);
+      } else if (isPlainObject(part.functionCall)) {
+        const name = typeof part.functionCall.name === 'string' ? part.functionCall.name : '';
+        toolCalls.push({
+          id: `gem_${idx}_${name}`,
+          type: 'function',
+          function: { name, arguments: JSON.stringify(part.functionCall.args ?? {}) },
+        });
+      }
+    });
+    const content = textParts.join('');
+    const meta =
+      isPlainObject(json) && isPlainObject(json.usageMetadata) ? json.usageMetadata : undefined;
+    const prompt = typeof meta?.promptTokenCount === 'number' ? meta.promptTokenCount : undefined;
+    const completion =
+      typeof meta?.candidatesTokenCount === 'number' ? meta.candidatesTokenCount : undefined;
+    const total = typeof meta?.totalTokenCount === 'number' ? meta.totalTokenCount : undefined;
+    const usage =
+      prompt !== undefined && completion !== undefined
+        ? { prompt, completion, total: total ?? prompt + completion }
+        : extractUsage(undefined, messages, content, toolCalls.length > 0 ? toolCalls : undefined);
+    return { content, ...(toolCalls.length > 0 ? { toolCalls } : {}), usage };
+  }
+
+  const choices = isPlainObject(json) && Array.isArray(json.choices) ? json.choices : [];
+  const firstChoice = isPlainObject(choices[0]) ? choices[0] : undefined;
+  const message =
+    firstChoice && isPlainObject(firstChoice.message) ? firstChoice.message : undefined;
+  const content = message ? extractMessageContent(message.content) : '';
+  const toolCalls = message && Array.isArray(message.tool_calls) ? message.tool_calls : undefined;
+  const usage = extractUsage(
+    isPlainObject(json) ? json.usage : undefined,
+    messages,
+    content,
+    toolCalls,
+  );
+  return { content, ...(toolCalls !== undefined ? { toolCalls } : {}), usage };
 }
 
 export class ImmortalShield {
@@ -355,6 +716,7 @@ export class ImmortalShield {
 
     for (const p of this.providers) {
       this.addSecret(p.config.apiKey);
+      addHeaderSecrets(p.config.extraHeaders, (v) => this.addSecret(v));
     }
     if (options.extraSecrets) {
       this.addSecrets(options.extraSecrets);
@@ -531,27 +893,19 @@ export class ImmortalShield {
           model: state.config.model,
         });
 
-        const body: Record<string, unknown> = {
-          model: state.config.model,
-          messages: scrubbedMessages,
-        };
-        if (req.temperature !== undefined) body.temperature = req.temperature;
-        if (req.maxTokens !== undefined) body.max_tokens = req.maxTokens;
-        if (scrubbedTools !== undefined) body.tools = scrubbedTools;
-        if (req.responseFormat !== undefined) body.response_format = req.responseFormat;
-
-        const apiKey = state.config.apiKey.trim();
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (apiKey.length > 0) {
-          headers.Authorization = `Bearer ${apiKey}`;
-        }
+        const built = buildProviderRequest(state.config, scrubbedMessages, {
+          temperature: req.temperature,
+          maxTokens: req.maxTokens,
+          tools: scrubbedTools,
+          responseFormat: req.responseFormat,
+        });
 
         let res: Response;
         try {
-          res = await this.fetchImpl(`${state.config.baseUrl}/chat/completions`, {
+          res = await this.fetchImpl(built.url, {
             method: 'POST',
-            headers,
-            body: JSON.stringify(body),
+            headers: built.headers,
+            body: JSON.stringify(built.body),
             signal: AbortSignal.timeout(this.requestTimeoutMs),
           });
         } catch (err) {
@@ -585,18 +939,10 @@ export class ImmortalShield {
             continue;
           }
 
-          const choices = isPlainObject(json) && Array.isArray(json.choices) ? json.choices : [];
-          const firstChoice = isPlainObject(choices[0]) ? choices[0] : undefined;
-          const message =
-            firstChoice && isPlainObject(firstChoice.message) ? firstChoice.message : undefined;
-          const content = message ? extractMessageContent(message.content) : '';
-          const toolCalls =
-            message && Array.isArray(message.tool_calls) ? message.tool_calls : undefined;
-          const usage = extractUsage(
-            isPlainObject(json) ? json.usage : undefined,
+          const { content, toolCalls, usage } = parseProviderResponse(
+            built.protocol,
+            json,
             scrubbedMessages,
-            content,
-            toolCalls,
           );
 
           state.consecutiveErrors = 0;
@@ -682,23 +1028,25 @@ export class ImmortalShield {
     provider: ProviderConfig,
   ): Promise<{ ok: boolean; latencyMs: number; error?: string; model: string }> {
     const start = this.nowImpl();
-    const apiKey = provider.apiKey.trim();
-    const secrets = [...this.getSecrets(), ...(apiKey ? [apiKey] : [])];
+    const secretSet = new Set<string>(this.getSecrets());
+    const addSecret = (v: string): void => {
+      const trimmed = v.trim();
+      if (trimmed.length > 0) secretSet.add(trimmed);
+    };
+    addSecret(provider.apiKey);
+    addHeaderSecrets(provider.extraHeaders, addSecret);
+    const secrets = Array.from(secretSet);
 
     try {
-      const baseUrl = normalizeBaseUrl(provider.baseUrl);
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (apiKey.length > 0) {
-        headers.Authorization = `Bearer ${apiKey}`;
-      }
-      const res = await this.fetchImpl(`${baseUrl}/chat/completions`, {
+      const built = buildProviderRequest(
+        { ...provider, baseUrl: normalizeBaseUrl(provider.baseUrl) },
+        [{ role: 'user', content: 'ping' }],
+        { maxTokens: 1 },
+      );
+      const res = await this.fetchImpl(built.url, {
         method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: provider.model,
-          messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1,
-        }),
+        headers: built.headers,
+        body: JSON.stringify(built.body),
         signal: AbortSignal.timeout(this.requestTimeoutMs),
       });
       const latencyMs = Math.max(0, this.nowImpl() - start);

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import * as path from 'node:path';
 
 export type AgentMode = 'fast' | 'loop' | 'orchestrator' | 'auto';
+export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini';
 
 export interface ProviderConfig {
   id: string;
@@ -14,6 +15,8 @@ export interface ProviderConfig {
   model: string;
   priority: number;
   enabled?: boolean;
+  protocol?: ProviderProtocol;
+  extraHeaders?: Record<string, string>;
 }
 
 export interface McpServerConfig {
@@ -69,30 +72,136 @@ export const PRESET_PROVIDERS: ReadonlyArray<{
   id: string;
   name: string;
   baseUrl: string;
+  protocol: ProviderProtocol;
+  group: 'cloud' | 'local';
   requiresKey: boolean;
 }> = [
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    protocol: 'gemini',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    protocol: 'anthropic',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
   {
     id: 'nvidia',
     name: 'NVIDIA NIM',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
+    protocol: 'openai',
+    group: 'cloud',
     requiresKey: true,
   },
   {
     id: 'openrouter',
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
+    protocol: 'openai',
+    group: 'cloud',
     requiresKey: true,
   },
   {
     id: 'groq',
     name: 'Groq',
     baseUrl: 'https://api.groq.com/openai/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'xai',
+    name: 'xAI Grok',
+    baseUrl: 'https://api.x.ai/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'mistral',
+    name: 'Mistral AI',
+    baseUrl: 'https://api.mistral.ai/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'cerebras',
+    name: 'Cerebras',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'together',
+    name: 'Together AI',
+    baseUrl: 'https://api.together.xyz/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'fireworks',
+    name: 'Fireworks AI',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'moonshot',
+    name: 'Moonshot / Kimi',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    protocol: 'openai',
+    group: 'cloud',
+    requiresKey: true,
+  },
+  {
+    id: 'github',
+    name: 'GitHub Models',
+    baseUrl: 'https://models.inference.ai.azure.com',
+    protocol: 'openai',
+    group: 'cloud',
     requiresKey: true,
   },
   {
     id: 'ollama',
     name: 'Ollama',
     baseUrl: 'http://localhost:11434/v1',
+    protocol: 'openai',
+    group: 'local',
+    requiresKey: false,
+  },
+  {
+    id: 'lmstudio',
+    name: 'LM Studio',
+    baseUrl: 'http://localhost:1234/v1',
+    protocol: 'openai',
+    group: 'local',
     requiresKey: false,
   },
 ];
@@ -192,9 +301,20 @@ function cloneDefaultConfig(): SniperConfig {
   };
 }
 
+const VALID_PROTOCOLS = new Set<ProviderProtocol>(['openai', 'anthropic', 'gemini']);
+
+function addHeaderSecrets(headers: Record<string, string> | undefined, add: (v: string) => void): void {
+  if (!headers) return;
+  for (const val of Object.values(headers)) {
+    add(val);
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(val.trim());
+    if (bearerMatch?.[1]) add(bearerMatch[1]);
+  }
+}
+
 function normalizeProvider(raw: unknown): ProviderConfig | null {
   if (!isPlainObject(raw)) return null;
-  const { id, name, baseUrl, apiKey, model, priority, enabled } = raw;
+  const { id, name, baseUrl, apiKey, model, priority, enabled, protocol, extraHeaders } = raw;
   if (
     typeof id !== 'string' ||
     typeof name !== 'string' ||
@@ -209,6 +329,13 @@ function normalizeProvider(raw: unknown): ProviderConfig | null {
   const normalized: ProviderConfig = { id, name, baseUrl, apiKey, model, priority };
   if (typeof enabled === 'boolean') {
     normalized.enabled = enabled;
+  }
+  if (typeof protocol === 'string' && VALID_PROTOCOLS.has(protocol as ProviderProtocol)) {
+    normalized.protocol = protocol as ProviderProtocol;
+  }
+  const parsedHeaders = toStringRecord(extraHeaders);
+  if (parsedHeaders && Object.keys(parsedHeaders).length > 0) {
+    normalized.extraHeaders = parsedHeaders;
   }
   return normalized;
 }
@@ -484,22 +611,61 @@ export async function clearCheckpoint(projectRoot: string, overrideDir?: string)
   }
 }
 
+function stripTrailingV1(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+}
+
+function resolveGeminiBaseUrl(baseUrl: string): string {
+  const norm = baseUrl.replace(/\/+$/, '');
+  return /\/v1(?:beta|alpha)?$/i.test(norm) ? norm : `${norm}/v1beta`;
+}
+
 export async function fetchModels(
-  provider: Pick<ProviderConfig, 'baseUrl' | 'apiKey'>,
+  provider: Pick<ProviderConfig, 'baseUrl' | 'apiKey' | 'protocol' | 'extraHeaders'>,
   fetchImpl?: typeof fetch,
   timeoutMs = 15_000,
 ): Promise<string[]> {
   const baseUrl = normalizeBaseUrl(provider.baseUrl);
+  const protocol: ProviderProtocol = provider.protocol ?? 'openai';
   const apiKey = provider.apiKey.trim();
-  const extraSecrets = apiKey ? [apiKey] : [];
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (apiKey.length > 0) {
-    headers.Authorization = `Bearer ${apiKey}`;
+  const secretSet = new Set<string>();
+  const addSecret = (val: string): void => {
+    const trimmed = val.trim();
+    if (trimmed.length > 0) secretSet.add(trimmed);
+  };
+  addSecret(apiKey);
+  addHeaderSecrets(provider.extraHeaders, addSecret);
+  const extraSecrets = Array.from(secretSet);
+
+  let url: string;
+  let headers: Record<string, string>;
+  if (protocol === 'anthropic') {
+    url = `${stripTrailingV1(baseUrl)}/v1/models`;
+    headers = {
+      Accept: 'application/json',
+      ...(apiKey.length > 0 ? { 'x-api-key': apiKey } : {}),
+      'anthropic-version': '2023-06-01',
+      ...provider.extraHeaders,
+    };
+  } else if (protocol === 'gemini') {
+    url = `${resolveGeminiBaseUrl(baseUrl)}/models`;
+    headers = {
+      Accept: 'application/json',
+      ...(apiKey.length > 0 ? { 'x-goog-api-key': apiKey } : {}),
+      ...provider.extraHeaders,
+    };
+  } else {
+    url = `${baseUrl}/models`;
+    headers = {
+      Accept: 'application/json',
+      ...(apiKey.length > 0 ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...provider.extraHeaders,
+    };
   }
 
   let res: Response;
   try {
-    res = await (fetchImpl ?? fetch)(`${baseUrl}/models`, {
+    res = await (fetchImpl ?? fetch)(url, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(timeoutMs),
@@ -535,9 +701,7 @@ export async function fetchModels(
   };
 
   if (Array.isArray(json)) {
-    for (const item of json) {
-      addId(item);
-    }
+    for (const item of json) addId(item);
   } else if (isPlainObject(json)) {
     if (Array.isArray(json.data)) {
       for (const item of json.data) {
@@ -546,7 +710,19 @@ export async function fetchModels(
     }
     if (Array.isArray(json.models)) {
       for (const item of json.models) {
-        if (isPlainObject(item)) addId(item.name ?? item.id);
+        if (!isPlainObject(item)) continue;
+        if (protocol === 'gemini') {
+          if (
+            Array.isArray(item.supportedGenerationMethods) &&
+            !item.supportedGenerationMethods.includes('generateContent')
+          ) {
+            continue;
+          }
+          if (typeof item.name === 'string') addId(item.name.replace(/^models\//, ''));
+          else addId(item.id);
+        } else {
+          addId(item.name ?? item.id);
+        }
       }
     }
   }
@@ -562,17 +738,14 @@ export function collectVaultSecrets(config: SniperConfig): string[] {
   };
   for (const provider of config.providers) {
     add(provider.apiKey);
+    addHeaderSecrets(provider.extraHeaders, add);
   }
   if (config.mcpServers) {
     for (const server of Object.values(config.mcpServers)) {
       for (const val of Object.values(server.env ?? {})) {
         add(val);
       }
-      for (const val of Object.values(server.headers ?? {})) {
-        add(val);
-        const bearerMatch = /^Bearer\s+(.+)$/i.exec(val.trim());
-        if (bearerMatch?.[1]) add(bearerMatch[1]);
-      }
+      addHeaderSecrets(server.headers, add);
     }
   }
   return Array.from(secrets);

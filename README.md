@@ -6,13 +6,25 @@ Works across **Windows (CMD & PowerShell), macOS, Linux, and Termux (Android)** 
 
 ## 1-Command Install
 
-Requires **Node.js `>= 20.0.0`** and **Git** (no `git clone` needed):
+Requires **Node.js `>= 20.0.0`** only — **no `git` required, no `--allow-scripts` flags**:
+
+- **Termux / Linux / macOS:**
 
 ```bash
-npm install -g github:Lucky-A645/sniper-cli
+curl -fsSL https://raw.githubusercontent.com/Lucky-A645/sniper-cli/main/install.sh | sh
 ```
 
-*(On npm 12+, allow the `prepare` build script with `npm install -g --allow-scripts=sniper-cli github:Lucky-A645/sniper-cli`.)*
+- **Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/Lucky-A645/sniper-cli/main/install.ps1 | iex
+```
+
+- **Direct npm (all platforms, zero flags):**
+
+```bash
+npm install -g https://github.com/Lucky-A645/sniper-cli/releases/latest/download/sniper-cli.tgz
+```
 
 Then run from any project folder:
 
@@ -20,22 +32,30 @@ Then run from any project folder:
 sniper
 ```
 
-On first run, `sniper` launches the 30-second interactive setup (preset or custom base URL -> key -> live `/models` fetch -> ping test -> optional backup provider). Run `sniper --setup` anytime to add more providers.
+On first run, `sniper` launches the 30-second interactive setup (searchable preset or custom endpoint + protocol -> `*`-masked key -> live model discovery -> ping test -> optional backup provider). Run `sniper --setup` anytime to add more providers.
 
 ### Platform Compatibility
 
-Every platform uses the exact same `npm install -g github:Lucky-A645/sniper-cli` and `sniper` flow:
+Release tarballs ship pre-compiled `dist/src/*` with zero install-time scripts and zero runtime dependencies:
 
 | Platform | Prerequisites | Notes |
 | :--- | :--- | :--- |
-| **Windows (CMD & PowerShell)** | Node.js 20+ & Git for Windows | Run the install command in CMD or PowerShell. Uses `taskkill /T /F` for subprocess tree cleanup on timeouts; POSIX `chmod` steps are skipped automatically. |
-| **macOS** | Node.js 20+ & Git | Full POSIX vault permissions (`0700`/`0600`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
-| **Linux** | Node.js 20+ & Git | Full POSIX vault permissions (`0700`/`0600`), executable bin (`0755`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
-| **Termux (Android)** | `pkg install nodejs git` | Zero native addons or runtime packages. Optional local media tools: `pkg install ffmpeg` and `pip install edge-tts`. |
+| **Windows (CMD & PowerShell)** | Node.js 20+ | Run `install.ps1` (PowerShell) or the direct `npm install -g` command (CMD/PowerShell). Uses `taskkill /T /F` for subprocess tree cleanup on timeouts; POSIX `chmod` steps are skipped automatically. |
+| **macOS** | Node.js 20+ | Full POSIX vault permissions (`0700`/`0600`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
+| **Linux** | Node.js 20+ | Full POSIX vault permissions (`0700`/`0600`), executable bin (`0755`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
+| **Termux (Android)** | `pkg install nodejs` | Zero native addons or runtime packages; Termux 42-col responsive layout. Optional local media tools: `pkg install ffmpeg` and `pip install edge-tts`. |
+
+*(Git is only needed if you are contributing from source.)*
+
+## What's New in v0.2.0
+
+- **Zero-Flag Release Installers:** Pre-built release tarball (`prepack`) with `install.sh` and `install.ps1` — no `git` clone, no `prepare` script, and no npm 12+ `--allow-scripts` friction.
+- **16 Multi-Protocol Provider Presets:** Built-in presets across **OpenAI, Anthropic, and Gemini native wire protocols** (`x-goog-api-key` header only — never `?key=` query strings), plus a **Custom endpoint protocol picker** with live model discovery.
+- **Responsive Interactive Terminal UI:** Clean welcome card, arrow-key/searchable menus, live braille spinner, compact tree tool cards, Termux 42-col friendly wrapping, and full `NO_COLOR`/pipe safety.
 
 ## Key Features
 
-- **Universal BYOK Adapter:** Connect any OpenAI-compatible provider (NVIDIA NIM, OpenRouter, Groq, Ollama, or custom base URL) with live `/models` discovery.
+- **Universal Multi-Protocol BYOK Adapter:** Connect 16 built-in presets or any custom endpoint speaking **OpenAI**, **Anthropic**, or **Gemini** native wire protocols (`x-goog-api-key` header only, never `?key=`) with live model discovery.
 - **Immortal Rate-Limit Shield:** Priority fallback chain across multiple providers/keys on `429`, `5xx`, and network drops; honors `Retry-After` headers + exponential backoff; calm auto-resuming cooldown countdown; fails fast on permanent `401`/`403`/`404` errors across all providers.
 - **Security Vault & Outbound Scrubber:** API keys and MCP credentials stay strictly in `~/.sniper-cli/config.json` (`0700` dir / `0600` files) — never inside your project. Outbound requests, tool args, errors, and logs scrub API keys, Bearer tokens, PEM blocks, URL credentials, and `.env` secrets to `[REDACTED]`. Real TTY key input is `*`-masked.
 - **Sniper File Engine & Time-Machine `/undo`:** Outline/range reads (`smartRead`), fast `glob`/`grep` repo discovery, Error Chhalni smart log trimming, strict patch-only edits (full writes allowed only for brand-new files), ANSI red/green diffs, symlink-safe path checks, and shadow backups in `.sniper-undo/`.
@@ -60,7 +80,7 @@ Switch anytime with `--mode <mode>` or `/mode <mode>`:
 
 ```text
 sniper --help, -h                         Show help
-sniper --version, -v                      Show version (0.1.0)
+sniper --version, -v                      Show version (0.2.0)
 sniper --setup                            Run interactive provider setup
 sniper --non-interactive                  Print status bar & exit (useful for checks)
 sniper --mode <fast|loop|orchestrator|auto>
