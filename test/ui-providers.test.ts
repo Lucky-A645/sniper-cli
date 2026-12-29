@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scanProjectZeroToken } from '../src/bouncer.js';
-import { runCli, runOnboarding, type CliIO } from '../src/index.js';
+import { handleSlashCommand, runCli, runOnboarding, type CliIO } from '../src/index.js';
 import { ImmortalShield, type ShieldEvent } from '../src/shield.js';
 import {
   ActivitySpinner,
@@ -666,14 +666,69 @@ describe('Responsive Terminal UI (src/ui.ts)', () => {
       });
       assert.equal(code, 0);
       const combined = [...out, ...err].join('\n');
-      assert.ok(!combined.includes('┏━┓'), `welcome card leaked for ${args.join(' ')}`);
+      assert.ok(!combined.includes('◈'), `hero header leaked for ${args.join(' ')}`);
       assert.ok(!/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(combined), `spinner frame leaked for ${args.join(' ')}`);
       assert.ok(!combined.includes('\x1b['), `ANSI escape leaked for ${args.join(' ')}`);
     }
   });
+
+  it('v0.2.1 launches cleanly without setup wall, renders side-by-side hero & footer, and sorts /connect A-Z', async () => {
+    const hero = renderWelcomeCard({ version: '0.2.1', mode: 'auto', cwd: '/repo/app', width: 42, color: false });
+    const heroLines = hero.split('\n');
+    assert.equal(heroLines.length, 3);
+    assert.ok(heroLines[0]?.includes('sniper-cli v0.2.1'));
+    assert.ok(heroLines[1]?.includes('◈') && heroLines[1]?.includes('Not connected · type /connect'));
+    assert.ok(heroLines[2]?.includes('/repo/app'));
+    assertAllLinesFit(hero, 42, 'hero(42)');
+
+    const footer = renderFooterBar({ mode: 'auto', tokensUsed: 120, tokenBudget: 6000, backupCount: 0, width: 42, color: false });
+    assert.equal(footer, 'auto · 120/6000t · /connect · /help');
+
+    const base = await makeTempDir();
+    const projectRoot = path.join(base, 'app');
+    const vaultDir = path.join(base, 'empty-vault');
+    await fs.mkdir(projectRoot, { recursive: true });
+
+    const out: string[] = [];
+    const err: string[] = [];
+    const queue = ['hello before connect', '/exit'];
+    const ttyIo: CliIO = {
+      isTTY: true,
+      ask: async () => queue.shift() ?? '/exit',
+      print: (t) => out.push(t),
+      error: (t) => err.push(t),
+    };
+    const code = await runCli([], ttyIo, { vaultDir, projectRoot });
+    assert.equal(code, 0);
+    assert.ok(out.some((l) => l.includes('Not connected · type /connect')));
+    assert.ok(err.some((l) => l.includes('No provider connected — run /connect to pick one.')));
+
+    // Verify /connect non-TTY provider list is strictly sorted A-Z with Custom Provider last.
+    const cfg = await loadConfig(vaultDir);
+    const listOut: string[] = [];
+    const listQueue = ['1', 'https://api.example.test', 'sk-ant-Test1234', 'manual-model', 'n'];
+    const listIo: CliIO = {
+      isTTY: false,
+      ask: async () => listQueue.shift() ?? '',
+      print: (t) => listOut.push(t),
+      error: (t) => listOut.push(t),
+    };
+    await handleSlashCommand('/connect', {
+      config: cfg, projectRoot, vaultDir, io: listIo,
+      fetchImpl: async (url) => String(url).endsWith('/models')
+        ? new Response(JSON.stringify({ data: [] }), { status: 200 })
+        : new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }), { status: 200 }),
+    });
+    const numbered = listOut.filter((l) => /^\s+\d+\) /.test(l)).map((l) => l.trim());
+    assert.equal(numbered.length, 17);
+    assert.ok(numbered[0]?.startsWith('1) Anthropic '));
+    assert.ok(numbered[15]?.startsWith('16) xAI Grok '));
+    assert.equal(numbered[16], '17) Custom Provider');
+    assert.equal(cfg.providers[0]?.id, 'anthropic');
+  });
 });
 
-describe('v0.2.0 Stage 2 Self-Audit across all 13 src/ files', () => {
+describe('v0.2.1 Stage 2 Self-Audit across all 13 src/ files', () => {
   it('passes with ok: true, filesScanned: 13, and zero findings', async () => {
     const res = await scanProjectZeroToken(getRepoRoot(), { scanDir: 'src' });
     assert.equal(res.filesScanned, 13);

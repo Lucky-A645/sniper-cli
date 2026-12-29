@@ -6,7 +6,7 @@ Works across **Windows (CMD & PowerShell), macOS, Linux, and Termux (Android)** 
 
 ## 1-Command Install
 
-Requires **Node.js `>= 20.0.0`** only — **no `git` required, no `--allow-scripts` flags**:
+Requires **Node.js `>= 20.0.0`** only — **no `git` required, zero flags needed**:
 
 - **Termux / Linux / macOS:**
 
@@ -20,10 +20,10 @@ curl -fsSL https://raw.githubusercontent.com/Lucky-A645/sniper-cli/main/install.
 irm https://raw.githubusercontent.com/Lucky-A645/sniper-cli/main/install.ps1 | iex
 ```
 
-- **Direct npm (all platforms, zero flags):**
+*(Both installers download the pre-built release tarball to a temp directory first, avoiding npm 12+ `EALLOWREMOTE`. If using a direct remote URL with npm 12+ instead, pass `--allow-remote`:)*
 
 ```bash
-npm install -g https://github.com/Lucky-A645/sniper-cli/releases/latest/download/sniper-cli.tgz
+npm install -g --allow-remote https://github.com/Lucky-A645/sniper-cli/releases/latest/download/sniper-cli.tgz
 ```
 
 Then run from any project folder:
@@ -32,7 +32,7 @@ Then run from any project folder:
 sniper
 ```
 
-On first run, `sniper` launches the 30-second interactive setup (searchable preset or custom endpoint + protocol -> `*`-masked key -> live model discovery -> ping test -> optional backup provider). Run `sniper --setup` anytime to add more providers.
+`sniper` opens straight into the clean workspace UI with no setup wall — run `/connect` anytime to pick a provider A–Z (or Custom Provider) with live model discovery and `*`-masked key entry.
 
 ### Platform Compatibility
 
@@ -40,18 +40,18 @@ Release tarballs ship pre-compiled `dist/src/*` with zero install-time scripts a
 
 | Platform | Prerequisites | Notes |
 | :--- | :--- | :--- |
-| **Windows (CMD & PowerShell)** | Node.js 20+ | Run `install.ps1` (PowerShell) or the direct `npm install -g` command (CMD/PowerShell). Uses `taskkill /T /F` for subprocess tree cleanup on timeouts; POSIX `chmod` steps are skipped automatically. |
+| **Windows (CMD & PowerShell)** | Node.js 20+ | Run `install.ps1` (PowerShell) or `npm install -g --allow-remote <url>` (CMD/PowerShell). Uses `taskkill /T /F` for subprocess tree cleanup on timeouts; POSIX `chmod` steps are skipped automatically. |
 | **macOS** | Node.js 20+ | Full POSIX vault permissions (`0700`/`0600`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
 | **Linux** | Node.js 20+ | Full POSIX vault permissions (`0700`/`0600`), executable bin (`0755`), detached process-group timeout cleanup, and `*`-masked TTY key input. |
 | **Termux (Android)** | `pkg install nodejs` | Zero native addons or runtime packages; Termux 42-col responsive layout. Optional local media tools: `pkg install ffmpeg` and `pip install edge-tts`. |
 
 *(Git is only needed if you are contributing from source.)*
 
-## What's New in v0.2.0
+## What's New in v0.2.1
 
-- **Zero-Flag Release Installers:** Pre-built release tarball (`prepack`) with `install.sh` and `install.ps1` — no `git` clone, no `prepare` script, and no npm 12+ `--allow-scripts` friction.
-- **16 Multi-Protocol Provider Presets:** Built-in presets across **OpenAI, Anthropic, and Gemini native wire protocols** (`x-goog-api-key` header only — never `?key=` query strings), plus a **Custom endpoint protocol picker** with live model discovery.
-- **Responsive Interactive Terminal UI:** Clean welcome card, arrow-key/searchable menus, live braille spinner, compact tree tool cards, Termux 42-col friendly wrapping, and full `NO_COLOR`/pipe safety.
+- **Hero Avatar Workspace & No Setup Wall:** Launches straight into the compact side-by-side crosshair emblem + `sniper-cli v0.2.1` header with a framed bottom `❯ ` chat box and minimal footer (`mode · tokens · /connect · /help`), responsive down to 42-col Termux screens.
+- **`/connect` A–Z Provider Picker:** One shared searchable picker listing all 16 presets A–Z plus **Custom Provider** (reused by `--setup` and `/providers add`).
+- **Termux / npm 12 `EALLOWREMOTE` Fix:** `install.sh` and `install.ps1` now download `sniper-cli.tgz` into a portable temp dir (cleaned automatically on exit) before running `npm install -g`.
 
 ## Key Features
 
@@ -80,7 +80,7 @@ Switch anytime with `--mode <mode>` or `/mode <mode>`:
 
 ```text
 sniper --help, -h                         Show help
-sniper --version, -v                      Show version (0.2.0)
+sniper --version, -v                      Show version (0.2.1)
 sniper --setup                            Run interactive provider setup
 sniper --non-interactive                  Print status bar & exit (useful for checks)
 sniper --mode <fast|loop|orchestrator|auto>
@@ -98,12 +98,13 @@ npm test 2>&1 | sniper -p "fix the failing test"
 
 | Command | Action |
 | :--- | :--- |
+| `/connect` | Open the A–Z searchable provider picker (or Custom Provider) with `*`-masked key entry. |
 | `/mode [fast\|loop\|orchestrator\|auto]` | Show or change the active mode (persisted in vault). |
 | `/plan <task>` | Read-only inspection (`read`, `glob`, `grep`, trusted MCP only; hard-blocks writes/runs). Prompts to approve before executing. |
 | `/compact` | Compress older session turns immediately (and update checkpoint if present). |
 | `/clear` | Reset session history and clear the saved checkpoint for this project. |
 | `/undo` | Restore the previous shadow snapshot from `.sniper-undo/`. |
-| `/providers [add \| remove <id>]` | List configured providers (keys masked), add a provider, or remove one. |
+| `/providers [add \| remove <id>]` | List configured providers (keys masked), add a provider (`/connect`), or remove one. |
 | `/mcp [list \| add \| remove \| test] [name]` | Manage local `stdio` and remote `http` MCP connectors (header/env values never printed). |
 | `/resume` | Resume the saved checkpoint for the current project. |
 | `/<custom> [args]` | Run a reusable Markdown prompt template from `.sniper/commands/<custom>.md`. |

@@ -24,5 +24,18 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
-npm install -g "$TARBALL_URL"
-echo "Installed sniper-cli v0.2.0 — Run: sniper"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sniper-cli.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_TGZ="$TMP_DIR/sniper-cli.tgz"
+
+if command -v curl >/dev/null 2>&1; then
+  curl -fsSL "$TARBALL_URL" -o "$TMP_TGZ"
+elif command -v wget >/dev/null 2>&1; then
+  wget -qO "$TMP_TGZ" "$TARBALL_URL"
+else
+  echo "Error: 'curl' or 'wget' is required to download sniper-cli." >&2
+  exit 1
+fi
+
+npm install -g "$TMP_TGZ"
+echo "Installed sniper-cli v0.2.1 — Run: sniper"

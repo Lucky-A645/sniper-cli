@@ -199,21 +199,24 @@ export function renderWelcomeCard(info: {
 }): string {
   const width = getTermWidth(info.width);
   const color = supportsColor(info.color);
-  const inner = Math.max(1, width - 4);
   const a = TONE.accent;
-  const model = [info.provider, info.model].filter(Boolean).join(' / ') || 'no provider configured';
+  const avatar = [
+    paint(' ╭─┬─╮ ', `${BOLD}${a}`, color),
+    paint('─┤ ◈ ├─', `${BOLD}${a}`, color),
+    paint(' ╰─┴─╯ ', `${BOLD}${a}`, color),
+  ];
+  const rightBudget = Math.max(12, width - 9);
+  const active = [info.provider, info.model].filter(Boolean).join(' / ');
   const proto = info.protocol && info.protocol !== 'openai' ? ` [${info.protocol}]` : '';
-  const mcp = info.mcpCount !== undefined && info.mcpCount > 0 ? ` • mcp:${info.mcpCount}` : '';
-  return renderBox('', [
-    paint('┏━┓┏┓╻╻┏━┓┏━╸┏━┓', `${BOLD}${a}`, color),
-    `${paint('┗━┓┃┗┫┃┣━┛┣╸ ┣┳┛', `${BOLD}${a}`, color)}  ${paint(`v${info.version}`, DIM, color)}`,
-    paint('┗━┛╹ ╹╹╹  ┗━╸╹┗╸', `${BOLD}${a}`, color),
-    '',
-    truncateVisible(`${paint('model', DIM, color)}  ${model}${paint(proto, a, color)}`, inner),
-    truncateVisible(`${paint('mode ', DIM, color)}  ${info.mode}${paint(mcp, DIM, color)}`, inner),
-    truncateVisible(`${paint('dir  ', DIM, color)}  ${shortenCwd(info.cwd, Math.max(10, inner - 7))}`, inner),
-    paint('/plan  /mcp  /providers  /help', DIM, color),
-  ], { width, color, tone: 'accent' });
+  const statusLine = active
+    ? `${active}${paint(proto, a, color)}`
+    : paint('Not connected · type /connect', DIM, color);
+  const right = [
+    `${paint('sniper-cli', `${BOLD}${a}`, color)} ${paint(`v${info.version}`, DIM, color)}`,
+    statusLine,
+    paint(shortenCwd(info.cwd, rightBudget), DIM, color),
+  ];
+  return avatar.map((left, i) => `${left}  ${truncateVisible(right[i] ?? '', rightBudget)}`).join('\n');
 }
 
 export function renderPromptDivider(width?: number, color?: boolean): string {
@@ -229,11 +232,11 @@ export function renderFooterBar(info: {
   tokensUsed: number; tokenBudget: number; backupCount: number;
   mcpCount?: number; width?: number; color?: boolean;
 }): string {
-  const model = [info.provider, info.model].filter(Boolean).join('/') || 'none';
-  const proto = info.protocol && info.protocol !== 'openai' ? `:${info.protocol}` : '';
-  const parts = [`${model}${proto}`, info.mode, `${info.tokensUsed}/${info.tokenBudget}t`, `undo:${info.backupCount}`];
-  if (info.mcpCount !== undefined) parts.push(`mcp:${info.mcpCount}`);
-  return paint(truncateVisible(parts.join(' • '), getTermWidth(info.width)), DIM, supportsColor(info.color));
+  const parts = [info.mode, `${info.tokensUsed}/${info.tokenBudget}t`];
+  if (info.backupCount > 0) parts.push(`undo:${info.backupCount}`);
+  if (info.mcpCount && info.mcpCount > 0) parts.push(`mcp:${info.mcpCount}`);
+  parts.push('/connect', '/help');
+  return paint(truncateVisible(parts.join(' · '), getTermWidth(info.width)), DIM, supportsColor(info.color));
 }
 
 export function formatToolEvent(

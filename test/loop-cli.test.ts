@@ -440,12 +440,12 @@ describe('CLI UX, onboarding, slash commands, and flags', () => {
     await fs.mkdir(projectRoot, { recursive: true });
 
     const { io, out } = makeIO([
-      '4', // NVIDIA NIM
+      '11', // NVIDIA NIM (A-Z)
       '', // default URL
       'nvapi-OnboardKey1111',
       '2', // pick second model (sorted: alpha, beta)
       'y', // add backup
-      '15', // Ollama
+      '12', // Ollama (A-Z)
       '', // default URL
       '', // optional key
       '1', // pick model
@@ -476,7 +476,7 @@ describe('CLI UX, onboarding, slash commands, and flags', () => {
     // Manual model fallback when fetchModels fails with raw key leaked in HTTP body.
     const secret = 'nvapi-LeakedOnboardSecret9999';
     const vault2 = path.join(base, 'vault2');
-    const io2 = makeIO(['4', '', secret, 'custom-manual-model', 'n']);
+    const io2 = makeIO(['11', '', secret, 'custom-manual-model', 'n']);
     const failFetch: typeof fetch = async (input) => {
       if (String(input).endsWith('/models')) {
         return new Response(`Invalid key ${secret}`, { status: 401 });
@@ -492,7 +492,7 @@ describe('CLI UX, onboarding, slash commands, and flags', () => {
     // Verifies runOnboarding routes API key prompt through io.askSecret when supplied.
     const askPrompts: string[] = [];
     const secretPrompts: string[] = [];
-    const regularQueue = ['4', '', 'secret-model', 'n'];
+    const regularQueue = ['11', '', 'secret-model', 'n'];
     const secretIo: CliIO = {
       ask: async (p) => { askPrompts.push(p); return regularQueue.shift() ?? ''; },
       askSecret: async (p) => { secretPrompts.push(p); return 'nvapi-MaskedKey4321'; },
@@ -588,7 +588,7 @@ describe('CLI UX, onboarding, slash commands, and flags', () => {
 
     const verIo = makeIO([]);
     assert.equal(await runCli(['--version'], verIo.io, { vaultDir: emptyVault, projectRoot }), 0);
-    assert.equal(verIo.out[0], '0.2.0');
+    assert.equal(verIo.out[0], '0.2.1');
 
     const emptyIo = makeIO([]);
     assert.equal(await runCli(['--non-interactive'], emptyIo.io, { vaultDir: emptyVault, projectRoot }), 1);

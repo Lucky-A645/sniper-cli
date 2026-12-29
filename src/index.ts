@@ -41,12 +41,14 @@ export interface SlashResult {
   runPrompt?: string; planMode?: boolean; cleared?: boolean;
 }
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const VALID_MODES = new Set<AgentMode>(['fast', 'loop', 'orchestrator', 'auto']);
 const VALID_PROTOCOLS = new Set<ProviderProtocol>(['openai', 'anthropic', 'gemini']);
 const ALLOW_ANSWERS = new Set(['y', 'yes', 'allow']);
 const MCP_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 const AT_MENTION_RE = /(^|\s)@([^\s"'`,;()[\]{}<>]+)/g;
+const getSortedPresets = (): Array<(typeof PRESET_PROVIDERS)[number]> =>
+  [...PRESET_PROVIDERS].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 const HELP_TEXT = [
   'sniper-cli — local, zero-account, zero-dependency coding CLI',
   'Flags:',
@@ -54,6 +56,7 @@ const HELP_TEXT = [
   '  --mode <fast|loop|orchestrator|auto> | --task, --print, -p <text>',
   'Mentions: @path attaches smart-read file context (supports piped stdin)',
   'Slash commands:',
+  '  /connect                              Pick a provider A-Z or custom endpoint',
   '  /mode [fast|loop|orchestrator|auto]   Set mode (orchestrator: 5-stage pipeline)',
   '  /plan <task>                          Read-only plan, then approve to run',
   '  /compact                              Compress older session turns',
@@ -161,20 +164,20 @@ export async function runOnboarding(
   showCard(io, `sniper-cli v${VERSION} · provider setup`, ['Pick a cloud or local provider, or connect a custom endpoint.'], 'accent', useColor);
 
   for (;;) {
+    const sortedPresets = getSortedPresets();
     let preset: (typeof PRESET_PROVIDERS)[number] | undefined;
     let protocol: ProviderProtocol = 'openai';
 
     if (io.isTTY) {
       const options: SelectOption<string>[] = [
-        ...PRESET_PROVIDERS.map((p) => ({
+        ...sortedPresets.map((p) => ({
           value: p.id,
           label: p.name,
-          group: p.group === 'local' ? 'Local' : 'Cloud',
           hint: p.protocol !== 'openai' ? p.protocol : p.requiresKey ? 'API key' : 'local',
         })),
-        { value: '__custom__', label: 'Custom Endpoint', hint: 'OpenAI / Anthropic / Gemini', group: 'Custom' },
+        { value: '__custom__', label: 'Custom Provider', hint: 'OpenAI / Anthropic / Gemini' },
       ];
-      const chosen = await selectMenu('Choose a provider', options, io, { searchable: true, pageSize: 12, color: useColor });
+      const chosen = await selectMenu('Connect a provider (A-Z)', options, io, { searchable: true, pageSize: 12, color: useColor });
       if (!chosen) {
         if (providers.length > 0) break;
         throw new Error('Setup cancelled.');
@@ -193,15 +196,15 @@ export async function runOnboarding(
         if (!pickedProto) { if (providers.length > 0) break; throw new Error('Setup cancelled.'); }
         protocol = pickedProto;
       } else {
-        preset = PRESET_PROVIDERS.find((p) => p.id === chosen);
+        preset = sortedPresets.find((p) => p.id === chosen);
         protocol = preset?.protocol ?? 'openai';
       }
     } else {
-      io.print('Choose a provider:');
-      PRESET_PROVIDERS.forEach((p, i) => io.print(`  ${i + 1}) ${p.name} (${p.requiresKey ? 'API key' : 'local'})`));
-      io.print(`  ${PRESET_PROVIDERS.length + 1}) Custom Endpoint`);
-      const choiceIdx = Number.parseInt((await io.ask(`Provider [1-${PRESET_PROVIDERS.length + 1}]: `)).trim(), 10) - 1;
-      preset = PRESET_PROVIDERS[choiceIdx];
+      io.print('Choose a provider (A-Z):');
+      sortedPresets.forEach((p, i) => io.print(`  ${i + 1}) ${p.name} (${p.requiresKey ? 'API key' : 'local'})`));
+      io.print(`  ${sortedPresets.length + 1}) Custom Provider`);
+      const choiceIdx = Number.parseInt((await io.ask(`Provider [1-${sortedPresets.length + 1}]: `)).trim(), 10) - 1;
+      preset = sortedPresets[choiceIdx];
       if (preset) {
         protocol = preset.protocol;
       } else {
@@ -315,15 +318,21 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     }
     return { handled: true };
   }
-  if (cmd === '/providers') {
-    if (arg1 === 'add') {
+  if (cmd === '/connect' || (cmd === '/providers' && arg1 === 'add')) {
+    try {
       const updated = await runOnboarding(ctx.io, {
         vaultDir: ctx.vaultDir, projectRoot: ctx.projectRoot,
         fetchImpl: ctx.fetchImpl, existingConfig: ctx.config,
       });
       ctx.config.providers = updated.providers;
-      return { handled: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'Setup cancelled.') ctx.io.print('Connection cancelled.');
+      else emitError(ctx.io, msg);
     }
+    return { handled: true };
+  }
+  if (cmd === '/providers') {
     if (arg1 === 'remove') {
       if (!arg2) { emitError(ctx.io, 'Usage: /providers remove <id>'); return { handled: true }; }
       const kept = ctx.config.providers.filter((p) => p.id !== arg2).map((p, idx) => ({ ...p, priority: idx + 1 }));
@@ -337,7 +346,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
       return { handled: true };
     }
     if (ctx.config.providers.length === 0) {
-      ctx.io.print('No providers configured. Run /providers add.');
+      ctx.io.print('No provider connected — run /connect to pick one.');
       return { handled: true };
     }
     const statusMap = new Map((ctx.shield?.getProviderStatuses() ?? []).map((s) => [s.id, s]));
@@ -366,7 +375,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     const task = trimmed.slice(rawCmd.length).trim();
     if (!task) { emitError(ctx.io, 'Usage: /plan <task>'); return { handled: true, planMode: true }; }
     if (ctx.config.providers.length === 0 || !ctx.shield) {
-      emitError(ctx.io, ctx.config.providers.length === 0 ? 'No providers configured. Run /providers add.' : 'No active provider session available.');
+      emitError(ctx.io, ctx.config.providers.length === 0 ? 'No provider connected — run /connect to pick one.' : 'No active provider session available.');
       return { handled: true, planMode: true };
     }
     const expanded = await expandAtMentions(task, ctx.projectRoot, collectVaultSecrets(ctx.config));
@@ -618,9 +627,9 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       return 1;
     }
 
-    if (flags.setup || config.providers.length === 0) {
-      if (flags.nonInteractive || (!flags.setup && (flags.printMode || (!io && !process.stdin.isTTY)))) {
-        emitError(activeIO, flags.setup ? 'Cannot run --setup with --non-interactive.' : 'No providers configured. Run `sniper --setup` first.');
+    if (flags.setup) {
+      if (flags.nonInteractive) {
+        emitError(activeIO, 'Cannot run --setup with --non-interactive.');
         return 1;
       }
       config = await runOnboarding(activeIO, {
@@ -674,19 +683,6 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       }
     };
 
-    let shield = buildShield();
-    let totalTokens = 0;
-    const sessionMessages: ChatMessage[] = [];
-    const customCommands = await loadCustomCommands(projectRoot, { vaultDir: deps?.vaultDir, extraSecrets: allSecrets() });
-    await connectMcp();
-
-    const getActiveCfg = (): ProviderConfig | undefined => {
-      const sorted = [...config.providers].sort((a, b) => a.priority - b.priority);
-      const activeId = shield.getActiveProviderId() ?? sorted[0]?.id;
-      return config.providers.find((p) => p.id === activeId) ?? sorted[0];
-    };
-    const getMcpCount = (): number => Object.values(config.mcpServers ?? {}).filter((s) => s.enabled !== false).length;
-
     const rawPipe = deps?.pipedInput !== undefined
       ? deps.pipedInput
       : (!io && !process.stdin.isTTY && !flags.nonInteractive ? await readPipedStdin() : '');
@@ -696,28 +692,50 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
         return scrubSecrets(`[Piped input: ${trimmed.summary}]\n${trimmed.snippet}\n\n`, allSecrets());
       })()
       : '';
+
+    if (config.providers.length === 0 && (flags.nonInteractive || flags.printMode || flags.task || pipeBlock || (!io && !process.stdin.isTTY))) {
+      emitError(activeIO, 'No providers configured. Run `sniper --setup` first.');
+      return 1;
+    }
+
+    let shield: ImmortalShield | undefined = config.providers.length > 0 ? buildShield() : undefined;
+    let totalTokens = 0;
+    const sessionMessages: ChatMessage[] = [];
+    const customCommands = await loadCustomCommands(projectRoot, { vaultDir: deps?.vaultDir, extraSecrets: allSecrets() });
+    await connectMcp();
+
+    const getActiveCfg = (): ProviderConfig | undefined => {
+      const sorted = [...config.providers].sort((a, b) => a.priority - b.priority);
+      const activeId = shield?.getActiveProviderId() ?? sorted[0]?.id;
+      return config.providers.find((p) => p.id === activeId) ?? sorted[0];
+    };
+    const getMcpCount = (): number => Object.values(config.mcpServers ?? {}).filter((s) => s.enabled !== false).length;
     const isRepl = Boolean(!isPipeSafe && !flags.task && !pipeBlock);
+
+    const buildFooter = async (): Promise<string> => {
+      const activeCfg = getActiveCfg();
+      const backupCount = await getBackupCount(projectRoot);
+      return renderFooterBar({
+        provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
+        mode: config.mode, tokensUsed: totalTokens, tokenBudget: config.maxTokensBudget,
+        backupCount, mcpCount: getMcpCount(), color: useColor,
+      });
+    };
 
     const printStatus = async (): Promise<void> => {
       const activeCfg = getActiveCfg();
       const backupCount = await getBackupCount(projectRoot);
-      if (isRepl) {
-        printSafe(renderFooterBar({
-          provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
-          mode: config.mode, tokensUsed: totalTokens, tokenBudget: config.maxTokensBudget,
-          backupCount, mcpCount: getMcpCount(), color: useColor,
-        }));
-      } else {
-        printSafe(formatStatusBar({
+      printSafe(isRepl
+        ? await buildFooter()
+        : formatStatusBar({
           provider: activeCfg?.id, model: activeCfg?.model, mode: config.mode,
           tokensUsed: totalTokens, tokenBudget: config.maxTokensBudget, backupCount,
         }));
-      }
     };
 
     const runTask = async (rawTask: string, checkpoint?: CheckpointState): Promise<boolean> => {
-      if (config.providers.length === 0) {
-        errSafe('No providers configured. Run /providers add.');
+      if (config.providers.length === 0 || !shield) {
+        errSafe('No provider connected — run /connect to pick one.');
         return false;
       }
       const secrets = allSecrets();
@@ -742,7 +760,7 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
         sessionMessages.push({ role: 'user', content: task }, { role: 'assistant', content: card.summary });
         const plainCard = formatScorecard(card);
         printSafe(isPipeSafe ? plainCard : renderScorecardBox(plainCard.split('\n'), card.ok, { color: useColor }));
-        await printStatus();
+        if (!isRepl) await printStatus();
         return card.ok;
       }
       const res = await runLoopFn({
@@ -753,7 +771,7 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       totalTokens += res.tokensUsed.total;
       sessionMessages.splice(0, sessionMessages.length, ...res.checkpoint.messages);
       printSafe(res.summary);
-      await printStatus();
+      if (!isRepl) await printStatus();
       return res.ok;
     };
 
@@ -763,8 +781,9 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
         version: VERSION, provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
         mode: config.mode, cwd: projectRoot, color: useColor, mcpCount: getMcpCount(),
       }));
+    } else {
+      await printStatus();
     }
-    await printStatus();
     if (flags.task || pipeBlock) {
       const prompt = flags.task ? `${pipeBlock}${flags.task}` : `${pipeBlock}Analyze the piped input and provide or apply a fix.`;
       return (await runTask(prompt)) ? 0 : 1;
@@ -777,20 +796,43 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       mcp, mcpFactory: deps?.mcpFactory, runLoop: runLoopFn, confirm,
     };
     for (;;) {
-      if (isRepl) printSafe(renderPromptDivider(undefined, useColor));
-      const line = (await activeIO.ask(isRepl ? renderPromptPrefix(useColor) : 'sniper> ')).trim();
+      let rawLine: string;
+      if (isRepl) {
+        const divider = renderPromptDivider(undefined, useColor);
+        const prefix = renderPromptPrefix(useColor);
+        const footer = await buildFooter();
+        if (defaultIO && process.stdout.isTTY) {
+          spinner.stop();
+          process.stdout.write(`${divider}\n\n${divider}\n${footer}\x1b[2A\r`);
+          rawLine = await activeIO.ask(prefix);
+          process.stdout.write('\x1b[2K\n\x1b[2K\r');
+        } else {
+          printSafe(divider);
+          rawLine = await activeIO.ask(prefix);
+          printSafe(divider);
+          printSafe(footer);
+        }
+      } else {
+        rawLine = await activeIO.ask('sniper> ');
+      }
+      const line = rawLine.trim();
       if (!line) continue;
       if (line.startsWith('/')) {
         const res = await handleSlashCommand(line, slashCtx);
         if (res.exit) return 0;
         const lower = line.toLowerCase();
-        if (lower.startsWith('/providers ') && config.providers.length > 0) {
+        if ((lower === '/connect' || lower.startsWith('/providers ')) && config.providers.length > 0) {
           shield = buildShield();
           slashCtx.shield = shield;
+        } else if (config.providers.length === 0) {
+          shield = undefined;
+          slashCtx.shield = undefined;
         }
         if (lower.startsWith('/mcp add') || lower.startsWith('/mcp remove')) {
-          shield = buildShield();
-          slashCtx.shield = shield;
+          if (config.providers.length > 0) {
+            shield = buildShield();
+            slashCtx.shield = shield;
+          }
           await connectMcp();
           slashCtx.mcp = mcp;
         }

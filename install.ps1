@@ -16,9 +16,18 @@ if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
   throw "'npm' was not found on PATH. Reinstall Node.js 20+ with npm from https://nodejs.org."
 }
 
-& npm install -g $TarballUrl
-if ($LASTEXITCODE -ne 0) {
-  throw "sniper-cli installation failed (npm exit code $LASTEXITCODE)."
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("sniper-cli-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $TmpDir | Out-Null
+$TmpTgz = Join-Path $TmpDir 'sniper-cli.tgz'
+
+try {
+  Invoke-WebRequest -Uri $TarballUrl -OutFile $TmpTgz -UseBasicParsing
+  & npm install -g $TmpTgz
+  if ($LASTEXITCODE -ne 0) {
+    throw "sniper-cli installation failed (npm exit code $LASTEXITCODE)."
+  }
+} finally {
+  Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }
 
-Write-Host "Installed sniper-cli v0.2.0 — Run: sniper"
+Write-Host "Installed sniper-cli v0.2.1 — Run: sniper"
