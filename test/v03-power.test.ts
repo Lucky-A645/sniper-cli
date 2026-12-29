@@ -117,8 +117,8 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
 
     for (const eyes of ['open', 'blink', 'happy'] as const) {
       const card = renderWelcomeCard({
-        version: '0.3.0', provider: 'gemini', model: 'gemini-2.5-flash',
-        protocol: 'gemini', effort: 'high', branch: 'feat/oled-v03',
+        version: '0.4.0', provider: 'gemini', model: 'gemini-2.5-flash',
+        protocol: 'gemini', effort: 'high', branch: 'feat/oled-v04',
         mode: 'orchestrator', cwd: longCwd, eyes, width: 42, color: true, theme: 'oled',
       });
       const eyeGlyph = eyes === 'open' ? '● ●' : eyes === 'blink' ? '─ ─' : '^ ^';
@@ -128,7 +128,7 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
 
     for (const width of [42, 100]) {
       const samples: Array<[string, string]> = [
-        ['welcome', renderWelcomeCard({ version: '0.3.0', provider: 'openrouter', model: 'very-long-model-name:free', protocol: 'anthropic', effort: 'max', branch: 'feature/very-long-branch-name', mode: 'orchestrator', cwd: longCwd, width, color: true, theme: 'oled' })],
+        ['welcome', renderWelcomeCard({ version: '0.4.0', provider: 'openrouter', model: 'very-long-model-name:free', protocol: 'anthropic', effort: 'max', branch: 'feature/very-long-branch-name', mode: 'orchestrator', cwd: longCwd, width, color: true, theme: 'oled' })],
         ['box', renderBox('A very long box title exceeding Termux mobile width', ['word '.repeat(25)], { width, color: true, theme: 'oled' })],
         ['footer', renderFooterBar({ mode: 'orchestrator', effort: 'high', branch: 'feature/very-long-branch', tokensUsed: 4200, tokenBudget: 16000, backupCount: 4, mcpCount: 2, width, color: true, theme: 'oled' })],
         ['thinking', renderThinkingLine('Analyzing repository layout and checking edge cases across modules', { width, color: true, theme: 'oled' })],
@@ -146,9 +146,9 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
   });
 
   it('supports amber & minimal themes and keeps -p/--print/--non-interactive completely plain', async () => {
-    const amber = renderWelcomeCard({ version: '0.3.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'amber' });
+    const amber = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'amber' });
     assert.ok(/\x1b\[(?:1;)?33m/.test(amber), 'amber theme must emit amber ANSI');
-    const minimal = renderWelcomeCard({ version: '0.3.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'minimal' });
+    const minimal = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'minimal' });
     assert.ok(!/[╭│╰]/.test(minimal), 'minimal theme must emit no box borders');
     assert.ok(!minimal.includes('\x1b['), 'minimal theme must emit no ANSI escapes');
 
@@ -170,7 +170,7 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
       });
       assert.equal(code, 0);
       const joined = [...out, ...err].join('\n');
-      assert.ok(!joined.includes('▄▀▄▄▄▀▄'));
+      assert.ok(!joined.includes('▄▀▀▀▄') && !joined.includes('▄▀▄▄▄▀▄'));
       assert.ok(!/[◐◓◑◒]/.test(joined));
       assert.ok(!joined.includes('\x1b['));
     }
@@ -698,10 +698,10 @@ describe('v0.3.0 Pro slash commands (src/index.ts)', () => {
   });
 });
 
-describe('v0.3.0 Stage 2 Self-Audit across all 14 src/ files', () => {
-  it('passes with ok: true, filesScanned: 14, and zero findings', async () => {
+describe('v0.4.0 Stage 2 Self-Audit across all 15 src/ files', () => {
+  it('passes with ok: true, filesScanned: 15, and zero findings', async () => {
     const res = await scanProjectZeroToken(getRepoRoot(), { scanDir: 'src' });
-    assert.equal(res.filesScanned, 14);
+    assert.equal(res.filesScanned, 15);
     assert.deepEqual(res.findings, [], `Unexpected self-audit findings: ${JSON.stringify(res.findings)}`);
     assert.equal(res.ok, true);
   });

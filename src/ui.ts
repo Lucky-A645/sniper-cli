@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 
-export type UiTheme = 'oled' | 'amber' | 'minimal';
+export type UiTheme = 'sniper' | 'oled' | 'amber' | 'minimal';
 
 export interface UiIO {
   ask: (prompt: string) => Promise<string>;
@@ -50,11 +50,14 @@ const DIM_ITALIC = '\x1b[2;3m';
 const INVERT = '\x1b[7m';
 const WHITE_BOLD = '\x1b[1;97m';
 const SILVER = '\x1b[37m';
+const SILVER_BOLD = '\x1b[1;37m';
 const GREY = '\x1b[90m';
 const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const AMBER = '\x1b[33m';
 const AMBER_BOLD = '\x1b[1;33m';
+const CRIMSON_CORAL = '\x1b[38;5;203m';
+const WARM_AMBER = '\x1b[38;5;214m';
 
 const TOOL_META: Record<ToolEventKind, { glyph: string; label: string; tone: BoxTone }> = {
   read: { glyph: '●', label: 'Read', tone: 'default' },
@@ -83,6 +86,8 @@ interface Palette {
   border: string;
   muted: string;
   accent: string;
+  mascot: string;
+  eyes: string;
   ok: string;
   warn: string;
   error: string;
@@ -90,7 +95,23 @@ interface Palette {
   minimal: boolean;
 }
 
-function getPalette(theme: UiTheme = 'oled'): Palette {
+function getPalette(theme: UiTheme = 'sniper'): Palette {
+  if (theme === 'oled') {
+    return {
+      brand: WHITE_BOLD,
+      body: SILVER,
+      border: GREY,
+      muted: GREY,
+      accent: WHITE_BOLD,
+      mascot: WHITE_BOLD,
+      eyes: SILVER,
+      ok: GREEN,
+      warn: AMBER,
+      error: RED,
+      active: INVERT,
+      minimal: false,
+    };
+  }
   if (theme === 'amber') {
     return {
       brand: AMBER_BOLD,
@@ -98,6 +119,8 @@ function getPalette(theme: UiTheme = 'oled'): Palette {
       border: AMBER,
       muted: GREY,
       accent: AMBER_BOLD,
+      mascot: AMBER_BOLD,
+      eyes: AMBER,
       ok: GREEN,
       warn: AMBER,
       error: RED,
@@ -112,6 +135,8 @@ function getPalette(theme: UiTheme = 'oled'): Palette {
       border: '',
       muted: '',
       accent: '',
+      mascot: '',
+      eyes: '',
       ok: '',
       warn: '',
       error: '',
@@ -124,9 +149,11 @@ function getPalette(theme: UiTheme = 'oled'): Palette {
     body: SILVER,
     border: GREY,
     muted: GREY,
-    accent: WHITE_BOLD,
+    accent: CRIMSON_CORAL,
+    mascot: CRIMSON_CORAL,
+    eyes: WARM_AMBER,
     ok: GREEN,
-    warn: AMBER,
+    warn: WARM_AMBER,
     error: RED,
     active: INVERT,
     minimal: false,
@@ -180,6 +207,10 @@ export function supportsColor(override?: boolean): boolean {
 
 export function getTermWidth(override?: number): number {
   return Math.max(40, Math.floor(override ?? (process.stdout.columns || 80)));
+}
+
+export function getTermHeight(override?: number): number {
+  return Math.max(14, Math.floor(override ?? (process.stdout.rows || 24)));
 }
 
 export function stripAnsi(text: string): string {
@@ -275,7 +306,7 @@ export function renderBox(
   opts?: { width?: number; color?: boolean; tone?: BoxTone; theme?: UiTheme },
 ): string {
   const width = getTermWidth(opts?.width);
-  const theme = opts?.theme ?? 'oled';
+  const theme = opts?.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(opts?.color) && !pal.minimal;
   if (pal.minimal) {
@@ -302,22 +333,24 @@ export function renderBox(
   return [top, ...body, b(`╰${'─'.repeat(width - 2)}╯`)].join('\n');
 }
 
-function shortenCwd(cwd: string, maxLen: number): string {
+export function shortenCwd(cwd: string, maxLen: number): string {
+  const limit = Math.floor(maxLen);
+  if (limit <= 0) return '';
   const home = homedir();
   const display = home && (cwd === home || cwd.startsWith(`${home}/`) || cwd.startsWith(`${home}\\`))
     ? `~${cwd.slice(home.length)}` : cwd;
-  if (visibleLen(display) <= maxLen) return display;
-  const tail = display.slice(-Math.max(1, maxLen - 1));
+  if (visibleLen(display) <= limit) return display;
+  if (limit === 1) return '…';
+  const tail = Array.from(display).slice(-(limit - 1)).join('');
   const sep = tail.search(/[\\/]/);
   return sep > 0 && sep < tail.length - 1 ? `…${tail.slice(sep)}` : `…${tail}`;
 }
 
-export function renderWelcomeCard(info: WelcomeInfo): string {
+export function renderHeroLines(info: WelcomeInfo): string[] {
   const width = getTermWidth(info.width);
-  const theme = info.theme ?? 'oled';
+  const theme = info.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(info.color) && !pal.minimal;
-  const inner = Math.max(1, width - 4);
   const eyes = MASCOT_EYES[info.eyes ?? 'open'];
 
   const modelText = info.provider || info.model
@@ -327,45 +360,57 @@ export function renderWelcomeCard(info: WelcomeInfo): string {
   const protoTag = info.protocol && info.protocol !== 'openai' ? ` [${info.protocol}]` : '';
   const line2Raw = modelText
     ? `${modelText}${protoTag}${effortTag}`
-    : 'Not connected · /connect';
+    : 'Not connected · type /connect';
   const branchTag = info.branch ? ` (${info.branch})` : '';
+  const hasMcp = info.mcpCount !== undefined && info.mcpCount > 0;
 
   if (pal.minimal) {
-    const line3 = `${shortenCwd(info.cwd, Math.max(10, width - visibleLen(branchTag)))}${branchTag}`;
+    const line3Raw = hasMcp ? `API Mode · MCP: ${info.mcpCount}` : 'API Mode';
+    const cwdShort = shortenCwd(info.cwd, Math.max(8, width - visibleLen(branchTag)));
     return [
       truncateVisible(`sniper-cli v${info.version}`, width),
       truncateVisible(line2Raw, width),
-      truncateVisible(line3, width),
-    ].join('\n');
+      truncateVisible(line3Raw, width),
+      truncateVisible(`${cwdShort}${branchTag}`, width),
+    ];
   }
 
-  const rightWidth = Math.max(12, inner - 9);
+  const rightWidth = Math.max(10, width - 9);
   const line1 = truncateVisible(
     `${paint('sniper-cli', pal.brand, color)} ${paint(`v${info.version}`, pal.muted, color)}`,
     rightWidth,
   );
   const line2 = truncateVisible(
-    modelText ? `${paint(modelText, pal.body, color)}${paint(`${protoTag}${effortTag}`, pal.muted, color)}`
-      : paint('Not connected · /connect', pal.muted, color),
+    modelText
+      ? `${paint(modelText, pal.body, color)}${paint(`${protoTag}${effortTag}`, pal.muted, color)}`
+      : paint('Not connected · type /connect', pal.muted, color),
     rightWidth,
   );
+  const modeMeta = hasMcp ? `API Mode · ${info.mcpCount} MCP` : 'API Mode';
+  const line3 = truncateVisible(paint(modeMeta, pal.muted, color), rightWidth);
   const cwdShort = shortenCwd(info.cwd, Math.max(8, rightWidth - visibleLen(branchTag)));
-  const line3 = truncateVisible(
+  const line4 = truncateVisible(
     `${paint(cwdShort, pal.muted, color)}${paint(branchTag, pal.body, color)}`,
     rightWidth,
   );
 
   const mascot = [
-    paint('▄▀▄▄▄▀▄', pal.brand, color),
-    paint(`█ ${eyes} █`, pal.brand, color),
-    paint(' ▀▀▀▀▀ ', pal.brand, color),
+    paint(' ▄▀▀▀▄ ', pal.mascot, color),
+    `${paint('█ ', pal.mascot, color)}${paint(eyes, pal.eyes, color)}${paint(' █', pal.mascot, color)}`,
+    paint('▀█▄▄▄█▀', pal.mascot, color),
+    paint('  ▀ ▀  ', pal.mascot, color),
   ];
 
-  return renderBox('', [
-    `${mascot[0]}  ${line1}`,
-    `${mascot[1]}  ${line2}`,
-    `${mascot[2]}  ${line3}`,
-  ], { width, color, tone: 'default', theme });
+  return [
+    truncateVisible(`${mascot[0] ?? ''}  ${line1}`, width),
+    truncateVisible(`${mascot[1] ?? ''}  ${line2}`, width),
+    truncateVisible(`${mascot[2] ?? ''}  ${line3}`, width),
+    truncateVisible(`${mascot[3] ?? ''}  ${line4}`, width),
+  ];
+}
+
+export function renderWelcomeCard(info: WelcomeInfo): string {
+  return renderHeroLines({ ...info, theme: info.theme ?? 'sniper' }).join('\n');
 }
 
 export async function playBootReveal(
@@ -378,31 +423,103 @@ export async function playBootReveal(
     color?: boolean;
   },
 ): Promise<void> {
-  const theme = opts?.theme ?? info.theme ?? 'oled';
+  const theme = opts?.theme ?? info.theme ?? 'sniper';
   const stream = opts?.stream ?? process.stdout;
   const color = supportsColor(opts?.color ?? info.color);
   const width = getTermWidth(opts?.width ?? info.width);
   const baseInfo: WelcomeInfo = { ...info, width, color, theme };
 
   if (!stream.isTTY || theme === 'minimal' || !color) {
-    stream.write(`${renderWelcomeCard({ ...baseInfo, eyes: 'open' })}\n`);
+    stream.write(`${renderHeroLines({ ...baseInfo, eyes: 'open' }).join('\n')}\n`);
     return;
   }
 
   const total = Math.max(0, opts?.durationMs ?? 350);
   const wait = (ms: number): Promise<void> =>
-    ms > 0 ? new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref(); }) : Promise.resolve();
+    ms > 0 ? new Promise((resolve) => { setTimeout(resolve, ms); }) : Promise.resolve();
 
-  const frameOpen = renderWelcomeCard({ ...baseInfo, eyes: 'open' });
-  const frameBlink = renderWelcomeCard({ ...baseInfo, eyes: 'blink' });
-  const rows = frameOpen.split('\n').length;
+  const frameOpenLines = renderHeroLines({ ...baseInfo, eyes: 'open' });
+  const frameBlinkLines = renderHeroLines({ ...baseInfo, eyes: 'blink' });
+  const rows = frameOpenLines.length;
 
-  stream.write(`${SYNC_START}${frameOpen}\n${SYNC_END}`);
+  stream.write(`${SYNC_START}${frameOpenLines.join('\n')}\n${SYNC_END}`);
   await wait(Math.round(total * 0.42));
-  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameBlink.split('\n').join('\n\x1b[2K')}\n${SYNC_END}`);
+  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameBlinkLines.join('\n\x1b[2K')}\n${SYNC_END}`);
   await wait(Math.round(total * 0.32));
-  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameOpen.split('\n').join('\n\x1b[2K')}\n${SYNC_END}`);
+  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameOpenLines.join('\n\x1b[2K')}\n${SYNC_END}`);
   await wait(Math.round(total * 0.26));
+}
+
+export function renderActivityPulse(info: {
+  frame: number;
+  text: string;
+  elapsedMs: number;
+  tokensUsed?: number;
+  width?: number;
+  color?: boolean;
+  theme?: UiTheme;
+}): string {
+  const width = getTermWidth(info.width);
+  const theme = info.theme ?? 'sniper';
+  const pal = getPalette(theme);
+  const color = supportsColor(info.color) && !pal.minimal;
+  const idx = Math.abs(Math.floor(info.frame)) % SPINNER_FRAMES.length;
+  const glyph = paint(SPINNER_FRAMES[idx] ?? '◐', pal.accent, color);
+  const elapsed = formatElapsed(info.elapsedMs);
+  const tok = info.tokensUsed !== undefined && info.tokensUsed > 0 ? ` · ${formatTokens(info.tokensUsed)}` : '';
+  const suffixRaw = ` · ${elapsed}${tok}`;
+  const suffix = paint(suffixRaw, pal.muted, color);
+  const clean = info.text.replace(/\s+/g, ' ').trim();
+  const textRoom = Math.max(1, width - 2 - visibleLen(suffixRaw));
+  const body = paint(truncateVisible(clean, textRoom), pal.body, color);
+  return truncateVisible(`${glyph} ${body}${suffix}`, width);
+}
+
+export function formatDockHintLine(info: {
+  mode: string;
+  effort?: string;
+  connected: boolean;
+  mcpCount?: number;
+  width?: number;
+  color?: boolean;
+  theme?: UiTheme;
+}): { topPill: string; bottomBar: string } {
+  const width = getTermWidth(info.width);
+  const theme = info.theme ?? 'sniper';
+  const pal = getPalette(theme);
+  const color = supportsColor(info.color) && !pal.minimal;
+
+  const topRaw = info.connected
+    ? `• ${info.effort ?? 'medium'} · /effort`
+    : '• offline · /connect';
+  const topPill = paint(truncateVisible(topRaw, width), pal.muted, color);
+
+  const modeLeadRaw = `⏸ ${info.mode} mode on (shift+tab to cycle)`;
+  const helpTailRaw = ' · /help';
+  let modeColor = pal.muted;
+  if (color) {
+    if (theme === 'sniper') {
+      if (info.mode === 'plan') modeColor = WARM_AMBER;
+      else if (info.mode === 'orchestrator') modeColor = CRIMSON_CORAL;
+      else modeColor = GREY;
+    } else if (theme === 'oled') {
+      modeColor = info.mode === 'plan' || info.mode === 'orchestrator' ? SILVER_BOLD : GREY;
+    } else if (theme === 'amber') {
+      modeColor = info.mode === 'plan' || info.mode === 'orchestrator' ? AMBER : GREY;
+    }
+  }
+
+  const fullRaw = `${modeLeadRaw}${helpTailRaw}`;
+  let bottomBar: string;
+  if (!color) {
+    bottomBar = truncateVisible(fullRaw, width);
+  } else if (visibleLen(fullRaw) <= width) {
+    bottomBar = `${paint(modeLeadRaw, modeColor, color)}${paint(helpTailRaw, pal.muted, color)}`;
+  } else {
+    bottomBar = paint(truncateVisible(fullRaw, width), modeColor, color);
+  }
+
+  return { topPill, bottomBar };
 }
 
 export function renderThinkingLine(
@@ -410,7 +527,7 @@ export function renderThinkingLine(
   opts?: { color?: boolean; theme?: UiTheme; width?: number },
 ): string {
   const width = getTermWidth(opts?.width);
-  const theme = opts?.theme ?? 'oled';
+  const theme = opts?.theme ?? 'sniper';
   const color = supportsColor(opts?.color) && theme !== 'minimal';
   const clean = text.replace(/\s+/g, ' ').trim();
   const body = truncateVisible(`💭 ${clean}`, Math.max(1, width - 1));
@@ -426,7 +543,7 @@ export function renderDoneBadge(info: {
   width?: number;
 }): string {
   const width = getTermWidth(info.width);
-  const theme = info.theme ?? 'oled';
+  const theme = info.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(info.color) && !pal.minimal;
   const ok = info.ok ?? true;
@@ -438,14 +555,14 @@ export function renderDoneBadge(info: {
   return truncateVisible(line, width);
 }
 
-export function renderPromptDivider(width?: number, color?: boolean, theme: UiTheme = 'oled'): string {
+export function renderPromptDivider(width?: number, color?: boolean, theme: UiTheme = 'sniper'): string {
   const pal = getPalette(theme);
   return paint('─'.repeat(getTermWidth(width)), pal.border, supportsColor(color) && !pal.minimal);
 }
 
-export function renderPromptPrefix(color?: boolean, theme: UiTheme = 'oled'): string {
+export function renderPromptPrefix(color?: boolean, theme: UiTheme = 'sniper'): string {
   const pal = getPalette(theme);
-  return paint('❯ ', pal.brand, supportsColor(color) && !pal.minimal);
+  return paint('❯ ', pal.accent, supportsColor(color) && !pal.minimal);
 }
 
 export function renderFooterBar(info: {
@@ -463,7 +580,7 @@ export function renderFooterBar(info: {
   color?: boolean;
   theme?: UiTheme;
 }): string {
-  const theme = info.theme ?? 'oled';
+  const theme = info.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(info.color) && !pal.minimal;
   const parts: string[] = [info.mode];
@@ -483,7 +600,7 @@ export function formatToolEvent(
   opts?: { ok?: boolean; color?: boolean; width?: number; theme?: UiTheme },
 ): string {
   const width = getTermWidth(opts?.width);
-  const pal = getPalette(opts?.theme ?? 'oled');
+  const pal = getPalette(opts?.theme ?? 'sniper');
   const color = supportsColor(opts?.color) && !pal.minimal;
   const meta = TOOL_META[kind];
   const header = `${paint(meta.glyph, toneCode(pal, meta.tone), color)} ${paint(meta.label, BOLD, color)} ${paint(title, pal.body, color)}`;
@@ -535,7 +652,7 @@ export function formatMenuLines<T>(
   opts?: { color?: boolean; width?: number; numbered?: boolean; theme?: UiTheme },
 ): string[] {
   const width = getTermWidth(opts?.width);
-  const pal = getPalette(opts?.theme ?? 'oled');
+  const pal = getPalette(opts?.theme ?? 'sniper');
   const color = supportsColor(opts?.color) && !pal.minimal;
   const pageSize = Math.max(1, state.pageSize ?? 10);
   const lines = [truncateVisible(paint(prompt, pal.brand, color), width)];
@@ -573,7 +690,7 @@ export async function selectMenu<T = string>(
   opts?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; width?: number; theme?: UiTheme },
 ): Promise<T | null> {
   if (options.length === 0) return null;
-  const theme = opts?.theme ?? 'oled';
+  const theme = opts?.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(opts?.color) && !pal.minimal;
   const width = getTermWidth(opts?.width);
@@ -677,7 +794,7 @@ export async function confirmToggle(
   io: UiIO,
   opts?: { defaultAllow?: boolean; color?: boolean; theme?: UiTheme },
 ): Promise<boolean> {
-  const theme = opts?.theme ?? 'oled';
+  const theme = opts?.theme ?? 'sniper';
   const pal = getPalette(theme);
   const color = supportsColor(opts?.color) && !pal.minimal;
   if (!canUseRawTty(io)) {
@@ -747,7 +864,7 @@ export class ActivitySpinner {
     theme?: UiTheme;
   }) {
     this.stream = opts?.stream ?? process.stderr;
-    this.pal = getPalette(opts?.theme ?? 'oled');
+    this.pal = getPalette(opts?.theme ?? 'sniper');
     this.color = supportsColor(opts?.color) && !this.pal.minimal;
     this.width = getTermWidth(opts?.width);
     this.active = opts?.enabled !== false && !this.pal.minimal && Boolean(this.stream.isTTY);

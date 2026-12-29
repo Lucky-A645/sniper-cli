@@ -42,7 +42,7 @@ interface McpTransport {
   close(): Promise<void>;
 }
 
-const CLIENT_INFO = { name: 'sniper-cli', version: '0.3.0' };
+const CLIENT_INFO = { name: 'sniper-cli', version: '0.4.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_STDERR_CHARS = 2048;

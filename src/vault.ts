@@ -7,7 +7,7 @@ import * as path from 'node:path';
 export type AgentMode = 'fast' | 'loop' | 'orchestrator' | 'auto';
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini';
 export type EffortLevel = 'off' | 'low' | 'medium' | 'high' | 'max';
-export type UiTheme = 'oled' | 'amber' | 'minimal';
+export type UiTheme = 'sniper' | 'oled' | 'amber' | 'minimal';
 
 export interface ProviderConfig {
   id: string;
@@ -242,7 +242,7 @@ const ENV_FILES = [
 
 const VALID_MODES = new Set<AgentMode>(['fast', 'loop', 'orchestrator', 'auto']);
 const VALID_EFFORTS = new Set<EffortLevel>(['off', 'low', 'medium', 'high', 'max']);
-const VALID_THEMES = new Set<UiTheme>(['oled', 'amber', 'minimal']);
+const VALID_THEMES = new Set<UiTheme>(['sniper', 'oled', 'amber', 'minimal']);
 const SESSION_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 const BENIGN_ENV_VALUES = new Set([

@@ -38,4 +38,4 @@ else
 fi
 
 npm install -g "$TMP_TGZ"
-echo "Installed sniper-cli v0.3.0 — Run: sniper"
+echo "Installed sniper-cli v0.4.0 — Run: sniper"

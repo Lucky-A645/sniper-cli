@@ -47,15 +47,15 @@ Release tarballs ship pre-compiled `dist/src/*` with zero install-time scripts a
 
 *(Git is only needed if you are contributing from source.)*
 
-## What's New in v0.3.0
+## What's New in v0.4.0
 
-- **Pure OLED Monochrome Palette & `/theme`:** High-contrast true-black OLED default look with instant theme switching via `/theme` (plus full `NO_COLOR`/pipe safety).
-- **Animated Pixel Mascot (`SNIPER-BUDDY`):** Compact animated terminal buddy reacting alongside live status and spinner frames on interactive TTYs.
-- **Live `/` & `@` Autocomplete Popups:** As-you-type inline suggestions for slash commands and project file mentions (`@path`).
-- **Real SSE Token & Reasoning Streaming:** Streams live assistant output and reasoning deltas across OpenAI, Anthropic, and Gemini native wire protocols with automatic failover.
-- **`/effort` & Parallel Read-Only Tools:** Dial reasoning effort via `/effort`, and execute independent read-only tool calls (`read`, `glob`, `grep`, `web_fetch`, `subagent`) concurrently.
-- **SSRF-Safe `web_fetch` & Scoped Read-Only `subagent`:** Built-in web fetching that blocks private/loopback/link-local targets, plus isolated read-only subagent exploration that keeps your main context lean.
-- **New Pro Slash Commands:** `/model`, `/effort`, `/theme`, `/diff`, `/init`, `/doctor`, and multi-session `/resume`.
+- **Full-Screen Alternate-Screen Canvas:** Runs inside an alternate-screen terminal workspace (`\x1b[?1049h` / `\x1b[?1049l`) with clean restoration on exit and plain unstyled output for `-p`/`--print`/`--non-interactive`.
+- **Borderless Pixel Mascot Hero:** Clean 4-line top header pairing the `SNIPER-BUDDY` pixel mascot with active version, connection status, mode, and project path — zero box borders.
+- **Pinned Bottom Dock & Upward `/` / `@` Popups:** Keeps the divider-framed `❯ ` prompt and mode bar anchored at the bottom while `/` slash-command and `@file` autocomplete popups rise cleanly above the dock without overlapping the hero.
+- **`Shift+Tab` Mode Cycling:** Instantly cycle `auto → fast → loop → orchestrator → plan → auto` right from the prompt without losing your typed draft.
+- **`/theme [sniper|oled|amber|minimal]`:** New crimson-coral/warm-amber `sniper` default theme alongside true-black `oled`, `amber`, and plain no-ANSI `minimal` presets.
+- **`PageUp` / `PageDown` Scrollback:** Scroll smoothly through long session transcripts inside the viewport while keeping the header and dock pinned.
+- **Termux Node 24 Exit Fix:** Single persistent `SessionInput` TTY stream eliminates premature exits after boot reveal and keeps input alive across overlays, confirmations, and prompts.
 
 ## Key Features
 
@@ -84,7 +84,7 @@ Switch anytime with `--mode <mode>` or `/mode <mode>`:
 
 ```text
 sniper --help, -h                         Show help
-sniper --version, -v                      Show version (0.3.0)
+sniper --version, -v                      Show version (0.4.0)
 sniper --setup                            Run interactive provider setup
 sniper --non-interactive                  Print status bar & exit (useful for checks)
 sniper --mode <fast|loop|orchestrator|auto>
@@ -105,8 +105,8 @@ npm test 2>&1 | sniper -p "fix the failing test"
 | `/connect` | Open the A–Z searchable provider picker (or Custom Provider) with `*`-masked key entry. |
 | `/model [name]` | Show or switch the active provider model quickly. |
 | `/effort [level]` | Show or adjust reasoning effort level. |
-| `/theme [name]` | Switch the terminal UI theme (default: Pure OLED Monochrome). |
-| `/mode [fast\|loop\|orchestrator\|auto]` | Show or change the active mode (persisted in vault). |
+| `/theme [sniper\|oled\|amber\|minimal]` | Switch the terminal UI theme (default: `sniper` crimson-coral / warm-amber). |
+| `/mode [fast\|loop\|orchestrator\|auto]` | Show or change the active mode (persisted in vault; also cycle with `Shift+Tab`). |
 | `/plan <task>` | Read-only inspection (`read`, `glob`, `grep`, `web_fetch`, `subagent`, trusted MCP only; hard-blocks writes/runs). Prompts to approve before executing. |
 | `/diff` | Inspect recent pending/applied file diffs cleanly. |
 | `/init` | Generate starter project context (`SNIPER.md`). |

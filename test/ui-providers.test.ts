@@ -666,19 +666,21 @@ describe('Responsive Terminal UI (src/ui.ts)', () => {
       });
       assert.equal(code, 0);
       const combined = [...out, ...err].join('\n');
-      assert.ok(!combined.includes('▄▀▄▄▄▀▄'), `mascot header leaked for ${args.join(' ')}`);
+      assert.ok(!combined.includes('▄▀▀▀▄') && !combined.includes('▄▀▄▄▄▀▄'), `mascot header leaked for ${args.join(' ')}`);
       assert.ok(!/[◐◓◑◒]/.test(combined), `spinner frame leaked for ${args.join(' ')}`);
       assert.ok(!combined.includes('\x1b['), `ANSI escape leaked for ${args.join(' ')}`);
     }
   });
 
-  it('v0.3.0 launches cleanly without setup wall, renders pixel mascot & compact footer, and sorts /connect A-Z', async () => {
-    const hero = renderWelcomeCard({ version: '0.3.0', mode: 'auto', cwd: '/repo/app', width: 42, color: false });
+  it('v0.4.0 launches cleanly without setup wall, renders borderless pixel mascot & compact footer, and sorts /connect A-Z', async () => {
+    const hero = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo/app', width: 42, color: false });
     const heroLines = hero.split('\n');
-    assert.equal(heroLines.length, 5);
-    assert.ok(heroLines[1]?.includes('▄▀▄▄▄▀▄') && heroLines[1]?.includes('sniper-cli v0.3.0'));
-    assert.ok(heroLines[2]?.includes('█ ● ● █') && heroLines[2]?.includes('Not connected · /connect'));
-    assert.ok(heroLines[3]?.includes('/repo/app'));
+    assert.equal(heroLines.length, 4);
+    assert.ok(!/[╭│╰]/.test(hero), 'hero must be borderless with zero box characters');
+    assert.ok(heroLines[0]?.includes('▄▀▀▀▄') && heroLines[0]?.includes('sniper-cli v0.4.0'));
+    assert.ok(heroLines[1]?.includes('█ ● ● █') && heroLines[1]?.includes('Not connected · type /connect'));
+    assert.ok(heroLines[2]?.includes('▀█▄▄▄█▀') && heroLines[2]?.includes('API Mode'));
+    assert.ok(heroLines[3]?.includes('▀ ▀') && heroLines[3]?.includes('/repo/app'));
     assertAllLinesFit(hero, 42, 'hero(42)');
 
     const footer = renderFooterBar({ mode: 'auto', tokensUsed: 120, tokenBudget: 6000, backupCount: 0, width: 42, color: false });
@@ -700,7 +702,7 @@ describe('Responsive Terminal UI (src/ui.ts)', () => {
     };
     const code = await runCli([], ttyIo, { vaultDir, projectRoot });
     assert.equal(code, 0);
-    assert.ok(out.some((l) => l.includes('Not connected · /connect')));
+    assert.ok(out.some((l) => l.includes('Not connected') && l.includes('/connect')));
     assert.ok(err.some((l) => l.includes('No provider connected — run /connect to pick one.')));
 
     // Verify /connect non-TTY provider list is strictly sorted A-Z with Custom Provider last.
@@ -728,10 +730,10 @@ describe('Responsive Terminal UI (src/ui.ts)', () => {
   });
 });
 
-describe('v0.3.0 Stage 2 Self-Audit across all 14 src/ files', () => {
-  it('passes with ok: true, filesScanned: 14, and zero findings', async () => {
+describe('v0.4.0 Stage 2 Self-Audit across all 15 src/ files', () => {
+  it('passes with ok: true, filesScanned: 15, and zero findings', async () => {
     const res = await scanProjectZeroToken(getRepoRoot(), { scanDir: 'src' });
-    assert.equal(res.filesScanned, 14);
+    assert.equal(res.filesScanned, 15);
     assert.deepEqual(res.findings, [], `Unexpected self-audit findings: ${JSON.stringify(res.findings)}`);
     assert.equal(res.ok, true);
   });

@@ -588,7 +588,7 @@ describe('CLI UX, onboarding, slash commands, and flags', () => {
 
     const verIo = makeIO([]);
     assert.equal(await runCli(['--version'], verIo.io, { vaultDir: emptyVault, projectRoot }), 0);
-    assert.equal(verIo.out[0], '0.3.0');
+    assert.equal(verIo.out[0], '0.4.0');
 
     const emptyIo = makeIO([]);
     assert.equal(await runCli(['--non-interactive'], emptyIo.io, { vaultDir: emptyVault, projectRoot }), 1);

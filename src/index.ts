@@ -6,19 +6,23 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import type { FirewallAssessment } from './firewall.js';
-import { readInteractivePrompt, type SlashItem } from './input.js';
+import {
+  SessionInput, cycleMode, readInteractivePrompt, renderPopupLines, type SlashItem,
+} from './input.js';
 import { detectStack, routeMode, runAgentLoop } from './loop.js';
 import { formatScorecard, runOrchestrator, type OrchestratorOptions, type OrchestratorScorecard } from './orchestrator.js';
 import { McpManager, type McpClientOptions } from './mcp.js';
 import { PatchError, listUndoHistory, undoLast } from './patcher.js';
 import { detectMediaTools, type ExecProbe } from './radar.js';
 import { PathSecurityError, smartRead, trimErrorLog } from './reader.js';
+import { FullScreenApp, type DockState } from './screen.js';
 import { globFiles, loadCustomCommands, type CustomCommand } from './search.js';
 import { ImmortalShield, compressMessages, estimateMessagesTokens, type ShieldOptions } from './shield.js';
 import {
-  ActivitySpinner, confirmToggle, formatToolEvent, playBootReveal, renderBox, renderDoneBadge,
-  renderFirewallCard, renderFooterBar, renderPromptDivider, renderPromptPrefix, renderScorecardBox,
-  renderThinkingLine, renderWelcomeCard, selectMenu, supportsColor, type SelectOption, type ToolEventKind,
+  ActivitySpinner, confirmToggle, formatDockHintLine, formatToolEvent, playBootReveal, renderBox,
+  renderDoneBadge, renderFirewallCard, renderFooterBar, renderPromptDivider, renderPromptPrefix,
+  renderScorecardBox, renderThinkingLine, renderWelcomeCard, selectMenu, supportsColor,
+  type SelectOption, type ToolEventKind,
 } from './ui.js';
 import {
   PRESET_PROVIDERS, clearCheckpoint, collectVaultSecrets, fetchModels, getVaultDir, listSessions,
@@ -34,6 +38,15 @@ export interface CliDeps {
   shieldFactory?: (opts: ShieldOptions) => ImmortalShield; runLoop?: typeof runAgentLoop; runOrchestratorFn?: typeof runOrchestrator;
   pipedInput?: string; mcpFactory?: (opts: McpClientOptions) => McpManager; probe?: ExecProbe;
 }
+export type SelectFn = <T>(
+  prompt: string,
+  options: SelectOption<T>[],
+  opts?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; theme?: UiTheme },
+) => Promise<T | null>;
+export type ConfirmFn = (
+  prompt: string,
+  opts?: { defaultAllow?: boolean; color?: boolean; theme?: UiTheme; detailLines?: string[] },
+) => Promise<boolean>;
 export interface SlashContext {
   config: SniperConfig; projectRoot: string; vaultDir?: string;
   io: CliIO; shield?: ImmortalShield; fetchImpl?: typeof fetch;
@@ -41,18 +54,19 @@ export interface SlashContext {
   mcp?: McpManager; mcpFactory?: (opts: McpClientOptions) => McpManager;
   runLoop?: typeof runAgentLoop; confirm?: (a: FirewallAssessment) => Promise<boolean>;
   probe?: ExecProbe; activeSessionId?: string; theme?: UiTheme;
+  selectFn?: SelectFn; confirmFn?: ConfirmFn;
 }
 export interface SlashResult {
   handled: boolean; exit?: boolean; resumeCheckpoint?: CheckpointState; resumeSession?: SessionRecord;
   runPrompt?: string; planMode?: boolean; cleared?: boolean;
 }
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const VALID_MODES = new Set<AgentMode>(['fast', 'loop', 'orchestrator', 'auto']);
 const VALID_PROTOCOLS = new Set<ProviderProtocol>(['openai', 'anthropic', 'gemini']);
 const EFFORT_LEVELS: EffortLevel[] = ['off', 'low', 'medium', 'high', 'max'];
 const VALID_EFFORTS = new Set<EffortLevel>(EFFORT_LEVELS);
-const UI_THEMES: UiTheme[] = ['oled', 'amber', 'minimal'];
+const UI_THEMES: UiTheme[] = ['sniper', 'oled', 'amber', 'minimal'];
 const VALID_THEMES = new Set<UiTheme>(UI_THEMES);
 const ALLOW_ANSWERS = new Set(['y', 'yes', 'allow']);
 const MCP_NAME_RE = /^[a-zA-Z0-9_-]+$/;
@@ -63,7 +77,7 @@ const BUILTIN_SLASH_ITEMS: SlashItem[] = [
   { name: '/connect', description: 'Pick a provider A-Z or custom endpoint' },
   { name: '/model', description: 'Switch model for the active provider' },
   { name: '/effort', description: 'Set reasoning effort (off|low|medium|high|max)' },
-  { name: '/theme', description: 'Switch UI theme (oled|amber|minimal)' },
+  { name: '/theme', description: 'Switch UI theme (sniper|oled|amber|minimal)' },
   { name: '/mode', description: 'Set mode (fast|loop|orchestrator|auto)' },
   { name: '/plan', description: 'Read-only plan, then approve to run' },
   { name: '/diff', description: 'Show git diff or undo history summary' },
@@ -89,7 +103,7 @@ const HELP_TEXT = [
   '  /<custom>      Run .sniper/commands/<custom>.md',
 ].join('\n');
 
-const getTheme = (cfg: SniperConfig, override?: UiTheme): UiTheme => override ?? cfg.theme ?? 'oled';
+const getTheme = (cfg: SniperConfig, override?: UiTheme): UiTheme => override ?? cfg.theme ?? 'sniper';
 const getEffort = (cfg: SniperConfig): EffortLevel => cfg.effort ?? 'medium';
 const makeSessionId = (): string => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 const buildSlashItems = (custom?: Map<string, CustomCommand>): SlashItem[] => [
@@ -108,7 +122,7 @@ const runGit = (cwd: string, args: string[], timeoutMs = 5000): Promise<{ ok: bo
 const colorizeDiff = (diff: string, color: boolean): string =>
   !color ? diff : diff.split(/\r?\n/).map((line) => {
     if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ')) return `\x1b[1m${line}\x1b[0m`;
-    if (line.startsWith('@@')) return `\x1b[36m${line}\x1b[0m`;
+    if (line.startsWith('@@')) return `\x1b[90m${line}\x1b[0m`;
     if (line.startsWith('+')) return `\x1b[32m${line}\x1b[0m`;
     if (line.startsWith('-')) return `\x1b[31m${line}\x1b[0m`;
     return line;
@@ -132,12 +146,22 @@ export function formatStatusBar(info: {
   return `[${target} | ${info.mode} | ${formatTokens(info.tokensUsed)}/${formatTokens(info.tokenBudget)} tok | undo:${info.backupCount}]`;
 }
 
-export function createFirewallConfirmer(io: CliIO, color?: boolean, theme?: UiTheme): (assessment: FirewallAssessment) => Promise<boolean> {
+export function createFirewallConfirmer(
+  io: CliIO,
+  color?: boolean,
+  theme?: UiTheme,
+  confirmFn?: ConfirmFn,
+): (assessment: FirewallAssessment) => Promise<boolean> {
   return async (assessment) => {
     const reasons = assessment.reasons.length > 0 ? assessment.reasons : ['flagged command'];
+    const useColor = color ?? supportsColor();
+    if (confirmFn) {
+      const card = renderFirewallCard({ risk: assessment.risk, command: assessment.command, reasons, color: useColor, theme });
+      return confirmFn('Allow this action?', { defaultAllow: false, color: useColor, theme, detailLines: card.split('\n') });
+    }
     if (io.isTTY) {
-      io.print(renderFirewallCard({ risk: assessment.risk, command: assessment.command, reasons, color: color ?? supportsColor(), theme }));
-      return confirmToggle('Allow this action?', io, { defaultAllow: false, color: color ?? supportsColor(), theme });
+      io.print(renderFirewallCard({ risk: assessment.risk, command: assessment.command, reasons, color: useColor, theme }));
+      return confirmToggle('Allow this action?', io, { defaultAllow: false, color: useColor, theme });
     }
     io.print(`Firewall [${assessment.risk.toUpperCase()}]: ${reasons.join('; ')}`);
     io.print(`Command: ${assessment.command}`);
@@ -192,9 +216,13 @@ function makeUniqueId(baseId: string, existing: ProviderConfig[]): string {
 
 async function pickProviderModel(
   io: CliIO,
-  opts: { baseUrl: string; apiKey: string; protocol: ProviderProtocol; fetchImpl?: typeof fetch; useColor: boolean; theme: UiTheme; allowCancel?: boolean },
+  opts: {
+    baseUrl: string; apiKey: string; protocol: ProviderProtocol; fetchImpl?: typeof fetch;
+    useColor: boolean; theme: UiTheme; allowCancel?: boolean; selectFn?: SelectFn;
+  },
 ): Promise<string> {
   const secrets = opts.apiKey ? [opts.apiKey] : [];
+  const choose: SelectFn = opts.selectFn ?? (<T>(p: string, o: SelectOption<T>[], s?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; theme?: UiTheme }) => selectMenu<T>(p, o, io, s));
   let model = '';
   try {
     const models = await fetchModels({ baseUrl: opts.baseUrl, apiKey: opts.apiKey, protocol: opts.protocol }, opts.fetchImpl);
@@ -204,7 +232,7 @@ async function pickProviderModel(
           ...models.map((m) => ({ value: m, label: m })),
           { value: '__manual__', label: 'Enter model name manually' },
         ];
-        const picked = await selectMenu(`Select model (${models.length} found)`, modelOpts, io, { searchable: true, pageSize: 12, color: opts.useColor, theme: opts.theme });
+        const picked = await choose(`Select model (${models.length} found)`, modelOpts, { searchable: true, pageSize: 12, color: opts.useColor, theme: opts.theme });
         if (picked === null && opts.allowCancel) return '';
         if (picked && picked !== '__manual__') model = picked;
       } else {
@@ -228,13 +256,16 @@ export async function runOnboarding(
   opts?: {
     vaultDir?: string; projectRoot?: string; fetchImpl?: typeof fetch;
     shieldFactory?: (opts: ShieldOptions) => ImmortalShield; existingConfig?: SniperConfig; theme?: UiTheme;
+    selectFn?: SelectFn; confirmFn?: ConfirmFn;
   },
 ): Promise<SniperConfig> {
   const base = opts?.existingConfig;
   const providers: ProviderConfig[] = base ? base.providers.map((p) => ({ ...p })) : [];
   const makeShield = opts?.shieldFactory ?? ((sOpts: ShieldOptions) => new ImmortalShield(sOpts));
-  const theme = opts?.theme ?? base?.theme ?? 'oled';
+  const theme = opts?.theme ?? base?.theme ?? 'sniper';
   const useColor = Boolean(io.isTTY && supportsColor());
+  const choose: SelectFn = opts?.selectFn ?? (<T>(p: string, o: SelectOption<T>[], s?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; theme?: UiTheme }) => selectMenu<T>(p, o, io, s));
+  const askConfirm: ConfirmFn = opts?.confirmFn ?? ((p, c) => confirmToggle(p, io, c));
   showCard(io, `sniper-cli v${VERSION} · provider setup`, ['Pick a cloud or local provider, or connect a custom endpoint.'], 'accent', useColor, theme);
 
   for (;;) {
@@ -250,17 +281,16 @@ export async function runOnboarding(
         })),
         { value: '__custom__', label: 'Custom Provider', hint: 'OpenAI / Anthropic / Gemini' },
       ];
-      const chosen = await selectMenu('Connect a provider (A-Z)', options, io, { searchable: true, pageSize: 12, color: useColor, theme });
+      const chosen = await choose('Connect a provider (A-Z)', options, { searchable: true, pageSize: 12, color: useColor, theme });
       if (!chosen) { if (providers.length > 0) break; throw new Error('Setup cancelled.'); }
       if (chosen === '__custom__') {
-        const pickedProto = await selectMenu<ProviderProtocol>(
+        const pickedProto = await choose<ProviderProtocol>(
           'Protocol',
           [
             { value: 'openai', label: 'OpenAI-compatible', hint: '/chat/completions' },
             { value: 'anthropic', label: 'Anthropic Messages', hint: '/v1/messages' },
             { value: 'gemini', label: 'Gemini API', hint: 'generateContent' },
           ],
-          io,
           { color: useColor, theme },
         );
         if (!pickedProto) { if (providers.length > 0) break; throw new Error('Setup cancelled.'); }
@@ -291,7 +321,9 @@ export async function runOnboarding(
     const keyPrompt = preset && !preset.requiresKey ? 'API key (optional, Enter to skip): ' : 'API key: ';
     const apiKey = (await (io.askSecret ?? io.ask)(keyPrompt)).trim();
     const secrets = apiKey ? [apiKey] : [];
-    const model = await pickProviderModel(io, { baseUrl, apiKey, protocol, fetchImpl: opts?.fetchImpl, useColor, theme });
+    const model = await pickProviderModel(io, {
+      baseUrl, apiKey, protocol, fetchImpl: opts?.fetchImpl, useColor, theme, selectFn: opts?.selectFn,
+    });
     if (!model) throw new Error('Model name is required.');
 
     const provider: ProviderConfig = {
@@ -309,7 +341,7 @@ export async function runOnboarding(
 
     providers.push(provider);
     const addMore = io.isTTY
-      ? await confirmToggle('Add backup provider?', io, { defaultAllow: false, color: useColor, theme })
+      ? await askConfirm('Add backup provider?', { defaultAllow: false, color: useColor, theme })
       : ALLOW_ANSWERS.has((await io.ask('Add backup provider? (y/N): ')).trim().toLowerCase());
     if (!addMore) break;
   }
@@ -335,6 +367,10 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
 
   const theme = getTheme(ctx.config, ctx.theme);
   const useColor = Boolean(ctx.io.isTTY && supportsColor());
+  const choose: SelectFn = ctx.selectFn
+    ?? (<T>(p: string, o: SelectOption<T>[], s?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; theme?: UiTheme }) => selectMenu<T>(p, o, ctx.io, s));
+  const askConfirm: ConfirmFn = ctx.confirmFn
+    ?? ((p, c) => confirmToggle(p, ctx.io, c));
   if (cmd === '/exit' || cmd === '/quit') return { handled: true, exit: true };
   if (cmd === '/help') { showCard(ctx.io, `sniper-cli v${VERSION} · help`, HELP_TEXT.split('\n'), 'accent', useColor, theme); return { handled: true }; }
   if (cmd === '/mode') {
@@ -353,10 +389,9 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
       if (!VALID_EFFORTS.has(candidate)) { emitError(ctx.io, `Invalid effort "${arg1}". Use: ${EFFORT_LEVELS.join(' | ')}.`); return { handled: true }; }
       next = candidate;
     } else if (ctx.io.isTTY) {
-      next = await selectMenu<EffortLevel>(
+      next = await choose<EffortLevel>(
         'Reasoning effort',
         EFFORT_LEVELS.map((level) => ({ value: level, label: level, hint: level === getEffort(ctx.config) ? 'current' : undefined })),
-        ctx.io,
         { color: useColor, theme },
       );
       if (!next) return { handled: true };
@@ -376,10 +411,9 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
       if (!VALID_THEMES.has(candidate)) { emitError(ctx.io, `Invalid theme "${arg1}". Use: ${UI_THEMES.join(' | ')}.`); return { handled: true }; }
       next = candidate;
     } else if (ctx.io.isTTY) {
-      next = await selectMenu<UiTheme>(
+      next = await choose<UiTheme>(
         'UI theme',
         UI_THEMES.map((t) => ({ value: t, label: t, hint: t === theme ? 'current' : undefined })),
-        ctx.io,
         { color: useColor, theme },
       );
       if (!next) return { handled: true };
@@ -400,7 +434,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     const provider = ctx.config.providers.find((p) => p.id === activeId) ?? sorted[0]!;
     const picked = await pickProviderModel(ctx.io, {
       baseUrl: provider.baseUrl, apiKey: provider.apiKey, protocol: provider.protocol ?? 'openai',
-      fetchImpl: ctx.fetchImpl, useColor, theme, allowCancel: true,
+      fetchImpl: ctx.fetchImpl, useColor, theme, allowCancel: true, selectFn: ctx.selectFn,
     });
     if (!picked) { ctx.io.print('Model unchanged.'); return { handled: true }; }
     provider.model = picked;
@@ -445,7 +479,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
       '',
     ];
     const ok = ctx.io.isTTY
-      ? await confirmToggle(`${exists ? 'Update' : 'Create'} SNIPER.md?`, ctx.io, { defaultAllow: true, color: useColor, theme })
+      ? await askConfirm(`${exists ? 'Update' : 'Create'} SNIPER.md?`, { defaultAllow: true, color: useColor, theme })
       : ALLOW_ANSWERS.has((await ctx.io.ask(`${exists ? 'Update' : 'Create'} SNIPER.md? (y/N): `)).trim().toLowerCase());
     if (!ok) { ctx.io.print('Cancelled — SNIPER.md not modified.'); return { handled: true }; }
     await writeFile(targetPath, lines.join('\n'), 'utf8');
@@ -466,7 +500,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
         cfgStatus = `mode ${mode.toString(8).padStart(4, '0')}${mode === 0o600 ? ' (ok)' : ' (warn: expected 0600)'}`;
         if (mode !== 0o600) warn = true;
       }
-    } catch { cfgStatus = 'not created yet'; }
+    } catch (err) { void err; cfgStatus = 'not created yet'; }
     const sorted = [...ctx.config.providers].sort((a, b) => a.priority - b.priority);
     const active = ctx.config.providers.find((p) => p.id === (ctx.shield?.getActiveProviderId() ?? sorted[0]?.id)) ?? sorted[0];
     let providerLine = 'none configured';
@@ -507,6 +541,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
       const updated = await runOnboarding(ctx.io, {
         vaultDir: ctx.vaultDir, projectRoot: ctx.projectRoot,
         fetchImpl: ctx.fetchImpl, existingConfig: ctx.config, theme,
+        selectFn: ctx.selectFn, confirmFn: ctx.confirmFn,
       });
       ctx.config.providers = updated.providers;
     } catch (err) {
@@ -547,10 +582,9 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     try {
       const sessions = await listSessions(ctx.projectRoot, ctx.vaultDir).catch(() => []);
       if (sessions.length > 0 && ctx.io.isTTY) {
-        const pickedId = await selectMenu(
+        const pickedId = await choose(
           'Resume session',
           sessions.map((s) => ({ value: s.id, label: s.title, hint: `${s.messages.length} msgs · ${formatTokens(s.tokensUsed.total)} tok` })),
-          ctx.io,
           { searchable: true, pageSize: 10, color: useColor, theme },
         );
         if (!pickedId) return { handled: true };
@@ -581,7 +615,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     const res = await (ctx.runLoop ?? runAgentLoop)({
       projectRoot: ctx.projectRoot, task: expanded, mode: 'loop', planOnly: true,
       shield: ctx.shield, maxRetries: ctx.config.maxRetries, effort: getEffort(ctx.config),
-      confirm: ctx.confirm ?? createFirewallConfirmer(ctx.io, useColor, theme),
+      confirm: ctx.confirm ?? createFirewallConfirmer(ctx.io, useColor, theme, ctx.confirmFn),
       vaultDir: ctx.vaultDir, mcp: ctx.mcp,
       onEvent: ctx.io.isTTY ? undefined : (m) => ctx.io.print(m),
       onToolEvent: ctx.io.isTTY ? (kind, title, detail, ok) => ctx.io.print(formatToolEvent(kind, title, detail, { ok, color: useColor, theme })) : undefined,
@@ -591,7 +625,7 @@ export async function handleSlashCommand(input: string, ctx: SlashContext): Prom
     else ctx.io.print(`Plan (read-only — no files edited):\n${planText}`);
     if (!res.ok) return { handled: true, planMode: true };
     const approved = ctx.io.isTTY
-      ? await confirmToggle('Approve and execute this plan?', ctx.io, { defaultAllow: false, color: useColor, theme })
+      ? await askConfirm('Approve and execute this plan?', { defaultAllow: false, color: useColor, theme })
       : ALLOW_ANSWERS.has((await ctx.io.ask('Approve and execute this plan? (y/N): ')).trim().toLowerCase());
     if (approved) return { handled: true, planMode: true, runPrompt: task };
     ctx.io.print('Plan not executed.');
@@ -805,12 +839,25 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
   const makeShield = deps?.shieldFactory ?? ((sOpts: ShieldOptions) => new ImmortalShield(sOpts));
   const makeMcp = deps?.mcpFactory ?? ((mOpts: McpClientOptions) => new McpManager(mOpts));
   const defaultIO = io ? undefined : createDefaultIO();
-  const activeIO: CliIO = io ?? defaultIO!.io;
+  let activeIO: CliIO = io ?? defaultIO!.io;
   const isPipeSafe = Boolean(flags.printMode || flags.nonInteractive || !activeIO.isTTY);
   const useColor = Boolean(!isPipeSafe && supportsColor());
   let spinner = new ActivitySpinner({ enabled: Boolean(!isPipeSafe && !flags.printMode && process.stderr.isTTY) });
-  const printSafe = (text: string): void => { spinner.stop(); activeIO.print(text); };
-  const errSafe = (text: string): void => { spinner.stop(); emitError(activeIO, text); };
+  let useFullScreen = false;
+  let screen: FullScreenApp | undefined;
+  let sessionInput: SessionInput | undefined;
+  let fsSelectFn: SelectFn | undefined;
+  let fsConfirmFn: ConfirmFn | undefined;
+  const printSafe = (text: string): void => {
+    if (useFullScreen && screen) { screen.appendBlock(text); return; }
+    spinner.stop();
+    activeIO.print(text);
+  };
+  const errSafe = (text: string): void => {
+    if (useFullScreen && screen) { screen.appendBlock(useColor ? `\x1b[31m${text}\x1b[0m` : text); return; }
+    spinner.stop();
+    emitError(activeIO, text);
+  };
   let mcp: McpManager | undefined;
 
   try {
@@ -836,37 +883,6 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
     if (flags.mode) config.mode = flags.mode;
     const envSecrets = await loadEnvSecrets(projectRoot).catch(() => []);
     const allSecrets = (): string[] => [...envSecrets, ...collectVaultSecrets(config)];
-    const buildShield = (): ImmortalShield => makeShield({
-      providers: config.providers, extraSecrets: allSecrets(), maxTokensBudget: config.maxTokensBudget, fetchImpl: deps?.fetchImpl,
-      onEvent: (event) => {
-        if (event.type === 'attempt') spinner.start(`Thinking (${event.providerId}/${event.model})...`);
-        else if (event.type === 'fallback') printSafe(event.toProviderId
-          ? `Fallback: ${event.fromProviderId} -> ${event.toProviderId} (${event.reason})`
-          : `Provider ${event.fromProviderId} cooling down (${event.reason})`);
-        else if (event.type === 'cooldown') {
-          if (!isPipeSafe && process.stderr.isTTY) spinner.update(event.message);
-          else printSafe(event.message);
-        } else if (event.type === 'compressed') printSafe(`Token Diet: compressed ${event.compressedCount} earlier turns (~${formatTokens(event.estimatedTokens)} tok)`);
-        else if (event.type === 'success') spinner.stop();
-      },
-    });
-
-    const confirm = async (assessment: FirewallAssessment): Promise<boolean> => {
-      spinner.stop();
-      return createFirewallConfirmer(activeIO, useColor, theme)(assessment);
-    };
-    const connectMcp = async (): Promise<void> => {
-      await mcp?.closeAll();
-      mcp = undefined;
-      const servers = config.mcpServers ?? {};
-      if (!Object.values(servers).some((s) => s.enabled !== false)) return;
-      const mgr = makeMcp({ servers, extraSecrets: allSecrets(), confirm, onWarning: (msg) => errSafe(msg) });
-      try { await mgr.connectAll(); mcp = mgr; }
-      catch (err) {
-        errSafe(`MCP startup warning: ${scrubSecrets(err instanceof Error ? err.message : String(err), allSecrets())}`);
-        await mgr.closeAll();
-      }
-    };
 
     const rawPipe = deps?.pipedInput !== undefined
       ? deps.pipedInput
@@ -883,10 +899,11 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       return 1;
     }
 
-    let shield: ImmortalShield | undefined = config.providers.length > 0 ? buildShield() : undefined;
+    let shield: ImmortalShield | undefined;
     let totalTokens = 0;
     let activeSessionId = makeSessionId();
     let sessionCreatedAt = new Date().toISOString();
+    let displayMode: AgentMode | 'plan' = config.mode;
     const sessionMessages: ChatMessage[] = [];
     const promptHistory: string[] = [];
     const branch = await runGit(projectRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).then((r) => {
@@ -902,7 +919,6 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       return cachedFiles;
     };
     const customCommands = await loadCustomCommands(projectRoot, { vaultDir: deps?.vaultDir, extraSecrets: allSecrets() });
-    await connectMcp();
 
     const getActiveCfg = (): ProviderConfig | undefined => {
       const sorted = [...config.providers].sort((a, b) => a.priority - b.priority);
@@ -911,6 +927,142 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
     };
     const getMcpCount = (): number => Object.values(config.mcpServers ?? {}).filter((s) => s.enabled !== false).length;
     const isRepl = Boolean(!isPipeSafe && !flags.task && !pipeBlock);
+    useFullScreen = Boolean(isRepl && defaultIO && process.stdout.isTTY && process.stdin.isTTY && useColor && theme !== 'minimal');
+
+    const syncHero = (): void => {
+      if (!screen) return;
+      const activeCfg = getActiveCfg();
+      screen.updateHero({
+        provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
+        effort: getEffort(config), mode: displayMode, branch, theme, mcpCount: getMcpCount(),
+      });
+    };
+    const buildDock = (partial?: Partial<DockState>): DockState => {
+      const width = screen?.getSize().cols ?? process.stdout.columns ?? 80;
+      const hints = formatDockHintLine({
+        mode: displayMode, effort: getEffort(config), connected: config.providers.length > 0,
+        mcpCount: getMcpCount(), width, color: useColor, theme,
+      });
+      return {
+        topPill: hints.topPill, bottomBar: hints.bottomBar,
+        placeholder: 'Try "fix typecheck errors"', input: '', cursor: 0,
+        ...partial,
+      };
+    };
+
+    const buildShield = (): ImmortalShield => makeShield({
+      providers: config.providers, extraSecrets: allSecrets(), maxTokensBudget: config.maxTokensBudget, fetchImpl: deps?.fetchImpl,
+      onEvent: (event) => {
+        if (useFullScreen && screen) {
+          if (event.type === 'attempt') screen.setActivity(`Thinking (${event.providerId}/${event.model})...`, totalTokens);
+          else if (event.type === 'fallback') screen.appendLine(event.toProviderId
+            ? `Fallback: ${event.fromProviderId} -> ${event.toProviderId} (${event.reason})`
+            : `Provider ${event.fromProviderId} cooling down (${event.reason})`);
+          else if (event.type === 'cooldown') screen.setActivity(event.message, totalTokens);
+          else if (event.type === 'compressed') screen.appendLine(`Token Diet: compressed ${event.compressedCount} earlier turns (~${formatTokens(event.estimatedTokens)} tok)`);
+          else if (event.type === 'success') screen.setActivity(null);
+          return;
+        }
+        if (event.type === 'attempt') spinner.start(`Thinking (${event.providerId}/${event.model})...`);
+        else if (event.type === 'fallback') printSafe(event.toProviderId
+          ? `Fallback: ${event.fromProviderId} -> ${event.toProviderId} (${event.reason})`
+          : `Provider ${event.fromProviderId} cooling down (${event.reason})`);
+        else if (event.type === 'cooldown') {
+          if (!isPipeSafe && process.stderr.isTTY) spinner.update(event.message);
+          else printSafe(event.message);
+        } else if (event.type === 'compressed') printSafe(`Token Diet: compressed ${event.compressedCount} earlier turns (~${formatTokens(event.estimatedTokens)} tok)`);
+        else if (event.type === 'success') spinner.stop();
+      },
+    });
+
+    const confirm = async (assessment: FirewallAssessment): Promise<boolean> => {
+      spinner.stop();
+      return createFirewallConfirmer(activeIO, useColor, theme, fsConfirmFn)(assessment);
+    };
+    const connectMcp = async (): Promise<void> => {
+      await mcp?.closeAll();
+      mcp = undefined;
+      const servers = config.mcpServers ?? {};
+      if (!Object.values(servers).some((s) => s.enabled !== false)) return;
+      const mgr = makeMcp({ servers, extraSecrets: allSecrets(), confirm, onWarning: (msg) => errSafe(msg) });
+      try { await mgr.connectAll(); mcp = mgr; }
+      catch (err) {
+        errSafe(`MCP startup warning: ${scrubSecrets(err instanceof Error ? err.message : String(err), allSecrets())}`);
+        await mgr.closeAll();
+      }
+    };
+
+    if (useFullScreen) {
+      defaultIO?.close();
+      spinner.stop();
+      spinner = new ActivitySpinner({ enabled: false, theme });
+      const activeCfg = getActiveCfg();
+      const welcomeInfo = {
+        version: VERSION, provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
+        mode: displayMode, effort: getEffort(config), branch, cwd: projectRoot,
+        color: useColor, theme, mcpCount: getMcpCount(),
+      };
+      screen = new FullScreenApp({ hero: welcomeInfo, theme, color: useColor, onResize: () => screen?.render() });
+      sessionInput = new SessionInput();
+      const askInDock = async (prompt: string, secret?: boolean): Promise<string> => {
+        try {
+          return await sessionInput!.askLine({
+            prompt,
+            ...(secret ? { secret: true } : {}),
+            onRender: (p, v, s) => {
+              screen!.setDock(buildDock({ promptPrefix: p, input: v, cursor: v.length, secretMask: s, placeholder: '' }));
+            },
+          });
+        } finally {
+          screen!.setDock(buildDock({ promptPrefix: undefined, secretMask: false, input: '', cursor: 0 }));
+        }
+      };
+      activeIO = {
+        isTTY: true,
+        print: (text) => screen!.appendBlock(text),
+        error: (text) => screen!.appendBlock(useColor ? `\x1b[31m${text}\x1b[0m` : text),
+        ask: (prompt) => askInDock(prompt),
+        askSecret: (prompt) => askInDock(prompt, true),
+      };
+      fsSelectFn = async <T>(
+        title: string,
+        options: SelectOption<T>[],
+        opts?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; theme?: UiTheme },
+      ): Promise<T | null> => {
+        try {
+          return await sessionInput!.selectOverlay({
+            title, options, searchable: opts?.searchable, pageSize: opts?.pageSize,
+            defaultIndex: opts?.defaultIndex, width: screen!.getSize().cols,
+            color: opts?.color ?? useColor, theme: opts?.theme ?? theme,
+            onRender: (t, lines) => screen!.setOverlay(t, lines),
+          });
+        } finally {
+          screen!.clearOverlay();
+        }
+      };
+      fsConfirmFn = async (
+        prompt: string,
+        opts?: { defaultAllow?: boolean; color?: boolean; theme?: UiTheme; detailLines?: string[] },
+      ): Promise<boolean> => {
+        try {
+          return await sessionInput!.confirmOverlay({
+            prompt, detailLines: opts?.detailLines, defaultAllow: opts?.defaultAllow,
+            width: screen!.getSize().cols, color: opts?.color ?? useColor, theme: opts?.theme ?? theme,
+            onRender: (t, lines) => screen!.setOverlay(t, lines),
+          });
+        } finally {
+          screen!.clearOverlay();
+        }
+      };
+      screen.enter();
+      screen.setDock(buildDock());
+      sessionInput.start();
+      await screen.playBootBlink(300);
+    }
+
+    shield = config.providers.length > 0 ? buildShield() : undefined;
+    await connectMcp();
+    if (useFullScreen && screen) { syncHero(); screen.setDock(buildDock()); }
 
     const buildFooter = async (): Promise<string> => {
       const activeCfg = getActiveCfg();
@@ -954,28 +1106,59 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
           activeIO.print('\nCanceled — returning to prompt.');
         }
       };
-      if (isRepl && defaultIO) process.on('SIGINT', onSigint);
+      if (useFullScreen && sessionInput) {
+        sessionInput.setActiveAbort(() => {
+          if (!controller.signal.aborted) {
+            controller.abort();
+            if (streamedAny) { screen?.endStreamBlock(); streamedAny = false; }
+            screen?.setActivity(null);
+            screen?.appendLine('Canceled — returning to prompt.');
+          }
+        });
+      } else if (isRepl && defaultIO) {
+        process.on('SIGINT', onSigint);
+      }
       spinner.setTokens(totalTokens);
 
       const onEvent = (msg: string): void => {
-        if (isPipeSafe || (!/^(?:Step \d+|\[Stage \d+\])/.test(msg) && !msg.startsWith('=== sniper-cli Scorecard ('))) printSafe(msg);
+        const noisy = /^(?:Step \d+|\[Stage \d+\])/.test(msg) || msg.startsWith('=== sniper-cli Scorecard (');
+        if (useFullScreen && screen) {
+          if (!noisy) screen.appendLine(msg);
+          return;
+        }
+        if (isPipeSafe || !noisy) printSafe(msg);
       };
       const onToolEvent = isPipeSafe
         ? undefined
         : (kind: ToolEventKind, title: string, detail?: string, ok?: boolean): void => {
-          printSafe(formatToolEvent(kind, title, detail, { ok, color: useColor, theme }));
+          const width = useFullScreen && screen ? screen.getSize().cols : undefined;
+          printSafe(formatToolEvent(kind, title, detail, { ok, width, color: useColor, theme }));
         };
-      const onDiff = (diff: string): void => printSafe(diff);
+      const onDiff = (diff: string): void => {
+        if (useFullScreen && screen) screen.appendBlock(diff);
+        else printSafe(diff);
+      };
       const onToken = isRepl
         ? (chunk: string): void => {
           if (!chunk) return;
+          if (useFullScreen && screen) {
+            if (!streamedAny) { screen.setActivity(null); screen.startStreamBlock(); streamedAny = true; }
+            screen.appendStreamChunk(chunk);
+            return;
+          }
           spinner.stop();
           streamedAny = true;
           process.stdout.write(chunk);
         }
         : undefined;
       const onThinking = isRepl
-        ? (_chunk: string): void => {
+        ? (chunk: string): void => {
+          if (useFullScreen && screen) {
+            if (!chunk) return;
+            screen.setActivity(null);
+            screen.appendThinkingChunk(chunk);
+            return;
+          }
           spinner.stop();
           if (!showedThinking) {
             showedThinking = true;
@@ -992,14 +1175,17 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
             effort, signal: controller.signal, onToken, onThinking, probe: deps?.probe,
           };
           const card: OrchestratorScorecard = await runOrchFn(orchOpts);
-          if (streamedAny) process.stdout.write('\n');
+          if (useFullScreen && screen) { if (streamedAny) { screen.endStreamBlock(); streamedAny = false; } screen.setActivity(null); }
+          else if (streamedAny) process.stdout.write('\n');
           turnTokens = card.tokensUsed.total;
           totalTokens += turnTokens;
           spinner.setTokens(totalTokens);
           turnOk = card.ok;
           sessionMessages.push({ role: 'user', content: task }, { role: 'assistant', content: card.summary });
           const plainCard = formatScorecard(card);
-          printSafe(isPipeSafe ? plainCard : renderScorecardBox(plainCard.split('\n'), card.ok, { color: useColor, theme }));
+          printSafe(isPipeSafe ? plainCard : renderScorecardBox(plainCard.split('\n'), card.ok, {
+            width: useFullScreen && screen ? screen.getSize().cols : undefined, color: useColor, theme,
+          }));
         } else {
           const res = await runLoopFn({
             projectRoot, task, mode: effectiveMode, shield, maxRetries: config.maxRetries,
@@ -1007,16 +1193,28 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
             color: useColor, mcp, extraSecrets: secrets,
             effort, signal: controller.signal, onToken, onThinking,
           });
-          if (streamedAny) process.stdout.write('\n');
+          if (useFullScreen && screen) { if (streamedAny) { screen.endStreamBlock(); streamedAny = false; } screen.setActivity(null); }
+          else if (streamedAny) process.stdout.write('\n');
           turnTokens = res.tokensUsed.total;
           totalTokens += turnTokens;
           spinner.setTokens(totalTokens);
           turnOk = res.ok;
           sessionMessages.splice(0, sessionMessages.length, ...res.checkpoint.messages);
-          if (!streamedAny) printSafe(res.summary);
+          if (!streamedAny && !(useFullScreen && !res.summary)) printSafe(res.summary);
         }
         if (isRepl) {
-          printSafe(renderDoneBadge({ elapsedMs: Date.now() - startedAt, tokensUsed: turnTokens, ok: turnOk, color: useColor, theme }));
+          const badge = renderDoneBadge({
+            elapsedMs: Date.now() - startedAt, tokensUsed: turnTokens, ok: turnOk,
+            width: useFullScreen && screen ? screen.getSize().cols : undefined, color: useColor, theme,
+          });
+          if (useFullScreen && screen) {
+            screen.setActivity(null);
+            screen.appendLine(badge);
+            syncHero();
+            screen.setDock(buildDock());
+          } else {
+            printSafe(badge);
+          }
           const activeCfg = getActiveCfg();
           const rec: SessionRecord = {
             id: activeSessionId, projectRoot, title: rawTask.trim().slice(0, 80) || 'Session',
@@ -1036,20 +1234,25 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
         if (controller.signal.aborted) return false;
         throw err;
       } finally {
-        if (isRepl && defaultIO) process.off('SIGINT', onSigint);
+        if (useFullScreen) {
+          sessionInput?.setActiveAbort(null);
+          screen?.setActivity(null);
+        } else if (isRepl && defaultIO) {
+          process.off('SIGINT', onSigint);
+        }
       }
     };
 
-    if (isRepl) {
+    if (isRepl && !useFullScreen) {
       const activeCfg = getActiveCfg();
       const welcomeInfo = {
         version: VERSION, provider: activeCfg?.id, model: activeCfg?.model, protocol: activeCfg?.protocol,
         mode: config.mode, effort: getEffort(config), branch, cwd: projectRoot,
         color: useColor, theme, mcpCount: getMcpCount(),
       };
-      if (theme !== 'minimal' && process.stdout.isTTY && !io) await playBootReveal(welcomeInfo, { color: useColor, theme });
+      if (theme !== 'minimal' && useColor && process.stdout.isTTY && !io) await playBootReveal(welcomeInfo, { color: useColor, theme });
       else printSafe(renderWelcomeCard(welcomeInfo));
-    } else {
+    } else if (!isRepl) {
       await printStatus();
     }
     if (flags.task || pipeBlock) {
@@ -1063,10 +1266,38 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
       fetchImpl: deps?.fetchImpl, sessionMessages, customCommands,
       mcp, mcpFactory: deps?.mcpFactory, runLoop: runLoopFn, confirm,
       probe: deps?.probe, activeSessionId, theme,
+      ...(fsSelectFn ? { selectFn: fsSelectFn } : {}),
+      ...(fsConfirmFn ? { confirmFn: fsConfirmFn } : {}),
     };
     for (;;) {
       let rawLine: string;
-      if (isRepl && defaultIO && process.stdout.isTTY) {
+      if (useFullScreen && screen && sessionInput) {
+        const files = await getFiles();
+        let activeInputState: Partial<DockState> = {};
+        screen.setDock(buildDock());
+        const entered = await sessionInput.readPrompt({
+          commands: buildSlashItems(customCommands),
+          getFiles: () => files,
+          history: promptHistory,
+          onState: (st) => {
+            const popupLines = renderPopupLines(st.popup, { width: screen!.getSize().cols, color: useColor, theme });
+            activeInputState = {
+              input: st.line, cursor: st.cursor, prevLines: st.prevLines,
+              popupLines, ctrlCArmed: st.ctrlCArmed,
+            };
+            screen!.setDock(buildDock(activeInputState));
+          },
+          onShiftTab: () => {
+            const next = cycleMode(displayMode);
+            displayMode = next;
+            if (next !== 'plan') config.mode = next;
+            syncHero();
+            screen!.setDock(buildDock(activeInputState));
+          },
+          onScroll: (delta) => screen!.scrollBy(delta),
+        });
+        rawLine = entered.exit ? '/exit' : entered.value;
+      } else if (isRepl && defaultIO && process.stdout.isTTY) {
         spinner.stop();
         const files = await getFiles();
         const footer = `${config.mode} · ${getEffort(config)} · ${formatTokens(totalTokens)} tok${branch ? ` · ${branch}` : ''} · /help`;
@@ -1096,14 +1327,21 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
         promptHistory.push(line);
         if (promptHistory.length > 100) promptHistory.shift();
       }
-      if (line.startsWith('/')) {
-        const res = await handleSlashCommand(line, slashCtx);
+      if (useFullScreen && screen && line !== '/exit' && line !== '/quit' && line !== '/clear') {
+        screen.appendLine(`${renderPromptPrefix(useColor, theme)}${line}`);
+        screen.setDock(buildDock());
+      }
+      const effectiveLine = (!line.startsWith('/') && (displayMode as AgentMode | 'plan') === 'plan') ? `/plan ${line}` : line;
+      if (effectiveLine.startsWith('/')) {
+        const res = await handleSlashCommand(effectiveLine, slashCtx);
         if (res.exit) return 0;
         if (slashCtx.theme && slashCtx.theme !== theme) {
           theme = slashCtx.theme;
-          spinner = new ActivitySpinner({ enabled: Boolean(!isPipeSafe && !flags.printMode && process.stderr.isTTY), theme });
+          spinner = new ActivitySpinner({ enabled: Boolean(!isPipeSafe && !flags.printMode && !useFullScreen && process.stderr.isTTY), theme });
+          screen?.setTheme(theme);
         }
-        const lower = line.toLowerCase();
+        const lower = effectiveLine.toLowerCase();
+        if (lower.startsWith('/mode ')) displayMode = config.mode;
         if ((lower === '/connect' || lower === '/model' || lower.startsWith('/providers ')) && config.providers.length > 0) {
           shield = buildShield();
           slashCtx.shield = shield;
@@ -1116,7 +1354,13 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
           await connectMcp();
           slashCtx.mcp = mcp;
         }
-        if (res.cleared) { cachedFiles = null; activeSessionId = makeSessionId(); sessionCreatedAt = new Date().toISOString(); slashCtx.activeSessionId = activeSessionId; }
+        if (res.cleared) {
+          cachedFiles = null;
+          activeSessionId = makeSessionId();
+          sessionCreatedAt = new Date().toISOString();
+          slashCtx.activeSessionId = activeSessionId;
+          screen?.clearTranscript();
+        }
         if (res.resumeSession) {
           activeSessionId = res.resumeSession.id;
           sessionCreatedAt = res.resumeSession.createdAt;
@@ -1124,13 +1368,17 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
           sessionMessages.splice(0, sessionMessages.length, ...res.resumeSession.messages);
           totalTokens = res.resumeSession.tokensUsed.total;
           spinner.setTokens(totalTokens);
-        } else if (res.resumeCheckpoint) await runTask(res.resumeCheckpoint.task, res.resumeCheckpoint);
-        else if (res.runPrompt) await runTask(res.runPrompt);
+        }
+        if (useFullScreen && screen) { syncHero(); screen.setDock(buildDock()); }
+        if (!res.resumeSession && res.resumeCheckpoint) await runTask(res.resumeCheckpoint.task, res.resumeCheckpoint);
+        else if (!res.resumeSession && res.runPrompt) await runTask(res.runPrompt);
         continue;
       }
       await runTask(line);
     }
   } finally {
+    sessionInput?.dispose();
+    screen?.exit();
     spinner.stop();
     await mcp?.closeAll();
     defaultIO?.close();
@@ -1141,7 +1389,7 @@ const entryArg = process.argv[1];
 if (entryArg) {
   let isMain = false;
   try { isMain = pathToFileURL(realpathSync(entryArg)).href === import.meta.url; }
-  catch { isMain = pathToFileURL(path.resolve(entryArg)).href === import.meta.url; }
+  catch (err) { void err; isMain = pathToFileURL(path.resolve(entryArg)).href === import.meta.url; }
   if (isMain) {
     runCli(process.argv.slice(2)).then(
       (code) => { process.exitCode = code; },
