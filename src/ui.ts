@@ -1,5 +1,7 @@
 import { homedir } from 'node:os';
 
+export type UiTheme = 'oled' | 'amber' | 'minimal';
+
 export interface UiIO {
   ask: (prompt: string) => Promise<string>;
   print: (text: string) => void;
@@ -17,24 +19,50 @@ export type ToolEventKind =
   | 'read' | 'patch' | 'write_new' | 'run' | 'glob' | 'grep'
   | 'mcp' | 'done' | 'stage' | 'warn' | 'error' | 'info';
 
+export interface WelcomeInfo {
+  version: string;
+  provider?: string;
+  model?: string;
+  protocol?: string;
+  effort?: string;
+  branch?: string;
+  mode: string;
+  cwd: string;
+  width?: number;
+  color?: boolean;
+  theme?: UiTheme;
+  mcpCount?: number;
+  eyes?: 'open' | 'blink' | 'happy';
+}
+
 type BoxTone = 'default' | 'accent' | 'warn' | 'error' | 'ok';
 
 const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*(?:\x07|\x1B\\)|\x1B[@-Z\\-_]/g;
 const ANSI_TOKEN_RE = /(\x1B\[[0-?]*[ -/]*[@-~]|\x1B\][^\x07]*(?:\x07|\x1B\\)|\x1B[@-Z\\-_])/g;
-const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+const SYNC_START = '\x1b[?2026h';
+const SYNC_END = '\x1b[?2026l';
+const SPINNER_FRAMES = ['◐', '◓', '◑', '◒'] as const;
+
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
 const DIM = '\x1b[2m';
-const TONE: Record<BoxTone, string> = {
-  default: '\x1b[90m', accent: '\x1b[36m', warn: '\x1b[33m', error: '\x1b[31m', ok: '\x1b[32m',
-};
+const DIM_ITALIC = '\x1b[2;3m';
+const INVERT = '\x1b[7m';
+const WHITE_BOLD = '\x1b[1;97m';
+const SILVER = '\x1b[37m';
+const GREY = '\x1b[90m';
+const GREEN = '\x1b[32m';
+const RED = '\x1b[31m';
+const AMBER = '\x1b[33m';
+const AMBER_BOLD = '\x1b[1;33m';
+
 const TOOL_META: Record<ToolEventKind, { glyph: string; label: string; tone: BoxTone }> = {
-  read: { glyph: '●', label: 'Read', tone: 'accent' },
+  read: { glyph: '●', label: 'Read', tone: 'default' },
   patch: { glyph: '●', label: 'Patch', tone: 'ok' },
   write_new: { glyph: '●', label: 'Write', tone: 'ok' },
   run: { glyph: '●', label: 'Run', tone: 'warn' },
-  glob: { glyph: '●', label: 'Glob', tone: 'accent' },
-  grep: { glyph: '●', label: 'Grep', tone: 'accent' },
+  glob: { glyph: '●', label: 'Glob', tone: 'default' },
+  grep: { glyph: '●', label: 'Grep', tone: 'default' },
   mcp: { glyph: '●', label: 'MCP', tone: 'accent' },
   done: { glyph: '●', label: 'Done', tone: 'ok' },
   stage: { glyph: '◆', label: 'Stage', tone: 'accent' },
@@ -43,8 +71,91 @@ const TOOL_META: Record<ToolEventKind, { glyph: string; label: string; tone: Box
   info: { glyph: '●', label: 'Info', tone: 'default' },
 };
 
+const MASCOT_EYES: Record<'open' | 'blink' | 'happy', string> = {
+  open: '● ●',
+  blink: '─ ─',
+  happy: '^ ^',
+};
+
+interface Palette {
+  brand: string;
+  body: string;
+  border: string;
+  muted: string;
+  accent: string;
+  ok: string;
+  warn: string;
+  error: string;
+  active: string;
+  minimal: boolean;
+}
+
+function getPalette(theme: UiTheme = 'oled'): Palette {
+  if (theme === 'amber') {
+    return {
+      brand: AMBER_BOLD,
+      body: SILVER,
+      border: AMBER,
+      muted: GREY,
+      accent: AMBER_BOLD,
+      ok: GREEN,
+      warn: AMBER,
+      error: RED,
+      active: INVERT,
+      minimal: false,
+    };
+  }
+  if (theme === 'minimal') {
+    return {
+      brand: '',
+      body: '',
+      border: '',
+      muted: '',
+      accent: '',
+      ok: '',
+      warn: '',
+      error: '',
+      active: '',
+      minimal: true,
+    };
+  }
+  return {
+    brand: WHITE_BOLD,
+    body: SILVER,
+    border: GREY,
+    muted: GREY,
+    accent: WHITE_BOLD,
+    ok: GREEN,
+    warn: AMBER,
+    error: RED,
+    active: INVERT,
+    minimal: false,
+  };
+}
+
+function toneCode(pal: Palette, tone: BoxTone): string {
+  if (tone === 'accent') return pal.accent;
+  if (tone === 'ok') return pal.ok;
+  if (tone === 'warn') return pal.warn;
+  if (tone === 'error') return pal.error;
+  return pal.border;
+}
+
 const paint = (text: string, code: string, color: boolean): string =>
-  color ? `${code}${text}${RESET}` : text;
+  color && code ? `${code}${text}${RESET}` : text;
+
+const formatElapsed = (ms: number): string => `${(Math.max(0, ms) / 1000).toFixed(1)}s`;
+
+const formatTokens = (n: number): string =>
+  n >= 1000 ? `${(n / 1000).toFixed(1)}k tok` : `${Math.max(0, Math.round(n))} tok`;
+
+const formatCompactNum = (n: number): string => {
+  if (n >= 1000) {
+    const val = n / 1000;
+    return Number.isInteger(val) ? `${val}k` : `${val.toFixed(1)}k`;
+  }
+  return String(Math.max(0, Math.round(n)));
+};
 
 const canUseRawTty = (io: UiIO): boolean =>
   io.isTTY === true && Boolean(process.stdin.isTTY) && typeof process.stdin.setRawMode === 'function';
@@ -161,19 +272,27 @@ export function wrapVisible(text: string, maxWidth: number): string[] {
 export function renderBox(
   title: string,
   lines: string[],
-  opts?: { width?: number; color?: boolean; tone?: BoxTone },
+  opts?: { width?: number; color?: boolean; tone?: BoxTone; theme?: UiTheme },
 ): string {
   const width = getTermWidth(opts?.width);
-  const color = supportsColor(opts?.color);
-  const bc = TONE[opts?.tone ?? 'default'];
+  const theme = opts?.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(opts?.color) && !pal.minimal;
+  if (pal.minimal) {
+    const out: string[] = [];
+    if (title.trim()) out.push(truncateVisible(title.trim(), width));
+    for (const line of lines) out.push(...wrapVisible(line, width));
+    return out.join('\n');
+  }
+
+  const bc = toneCode(pal, opts?.tone ?? 'default');
   const inner = Math.max(1, width - 4);
   const b = (s: string): string => paint(s, bc, color);
-
   const top = title.trim()
     ? (() => {
         const clean = truncateVisible(title.trim(), Math.max(1, width - 6));
         const fill = Math.max(1, width - 5 - visibleLen(clean));
-        return `${b('╭─')} ${paint(clean, `${BOLD}${bc}`, color)} ${b(`${'─'.repeat(fill)}╮`)}`;
+        return `${b('╭─')} ${paint(clean, `${BOLD}${bc === GREY ? WHITE_BOLD : bc}`, color)} ${b(`${'─'.repeat(fill)}╮`)}`;
       })()
     : b(`╭${'─'.repeat(width - 2)}╮`);
 
@@ -193,70 +312,190 @@ function shortenCwd(cwd: string, maxLen: number): string {
   return sep > 0 && sep < tail.length - 1 ? `…${tail.slice(sep)}` : `…${tail}`;
 }
 
-export function renderWelcomeCard(info: {
-  version: string; provider?: string; model?: string; protocol?: string;
-  mode: string; cwd: string; width?: number; color?: boolean; mcpCount?: number;
+export function renderWelcomeCard(info: WelcomeInfo): string {
+  const width = getTermWidth(info.width);
+  const theme = info.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(info.color) && !pal.minimal;
+  const inner = Math.max(1, width - 4);
+  const eyes = MASCOT_EYES[info.eyes ?? 'open'];
+
+  const modelText = info.provider || info.model
+    ? [info.provider, info.model].filter(Boolean).join(' / ')
+    : '';
+  const effortTag = info.effort ? ` [${info.effort}]` : '';
+  const protoTag = info.protocol && info.protocol !== 'openai' ? ` [${info.protocol}]` : '';
+  const line2Raw = modelText
+    ? `${modelText}${protoTag}${effortTag}`
+    : 'Not connected · /connect';
+  const branchTag = info.branch ? ` (${info.branch})` : '';
+
+  if (pal.minimal) {
+    const line3 = `${shortenCwd(info.cwd, Math.max(10, width - visibleLen(branchTag)))}${branchTag}`;
+    return [
+      truncateVisible(`sniper-cli v${info.version}`, width),
+      truncateVisible(line2Raw, width),
+      truncateVisible(line3, width),
+    ].join('\n');
+  }
+
+  const rightWidth = Math.max(12, inner - 9);
+  const line1 = truncateVisible(
+    `${paint('sniper-cli', pal.brand, color)} ${paint(`v${info.version}`, pal.muted, color)}`,
+    rightWidth,
+  );
+  const line2 = truncateVisible(
+    modelText ? `${paint(modelText, pal.body, color)}${paint(`${protoTag}${effortTag}`, pal.muted, color)}`
+      : paint('Not connected · /connect', pal.muted, color),
+    rightWidth,
+  );
+  const cwdShort = shortenCwd(info.cwd, Math.max(8, rightWidth - visibleLen(branchTag)));
+  const line3 = truncateVisible(
+    `${paint(cwdShort, pal.muted, color)}${paint(branchTag, pal.body, color)}`,
+    rightWidth,
+  );
+
+  const mascot = [
+    paint('▄▀▄▄▄▀▄', pal.brand, color),
+    paint(`█ ${eyes} █`, pal.brand, color),
+    paint(' ▀▀▀▀▀ ', pal.brand, color),
+  ];
+
+  return renderBox('', [
+    `${mascot[0]}  ${line1}`,
+    `${mascot[1]}  ${line2}`,
+    `${mascot[2]}  ${line3}`,
+  ], { width, color, tone: 'default', theme });
+}
+
+export async function playBootReveal(
+  info: WelcomeInfo,
+  opts?: {
+    stream?: { write: (s: string) => unknown; isTTY?: boolean };
+    durationMs?: number;
+    theme?: UiTheme;
+    width?: number;
+    color?: boolean;
+  },
+): Promise<void> {
+  const theme = opts?.theme ?? info.theme ?? 'oled';
+  const stream = opts?.stream ?? process.stdout;
+  const color = supportsColor(opts?.color ?? info.color);
+  const width = getTermWidth(opts?.width ?? info.width);
+  const baseInfo: WelcomeInfo = { ...info, width, color, theme };
+
+  if (!stream.isTTY || theme === 'minimal' || !color) {
+    stream.write(`${renderWelcomeCard({ ...baseInfo, eyes: 'open' })}\n`);
+    return;
+  }
+
+  const total = Math.max(0, opts?.durationMs ?? 350);
+  const wait = (ms: number): Promise<void> =>
+    ms > 0 ? new Promise((resolve) => { const t = setTimeout(resolve, ms); t.unref(); }) : Promise.resolve();
+
+  const frameOpen = renderWelcomeCard({ ...baseInfo, eyes: 'open' });
+  const frameBlink = renderWelcomeCard({ ...baseInfo, eyes: 'blink' });
+  const rows = frameOpen.split('\n').length;
+
+  stream.write(`${SYNC_START}${frameOpen}\n${SYNC_END}`);
+  await wait(Math.round(total * 0.42));
+  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameBlink.split('\n').join('\n\x1b[2K')}\n${SYNC_END}`);
+  await wait(Math.round(total * 0.32));
+  stream.write(`${SYNC_START}\x1b[${rows}A\r\x1b[2K${frameOpen.split('\n').join('\n\x1b[2K')}\n${SYNC_END}`);
+  await wait(Math.round(total * 0.26));
+}
+
+export function renderThinkingLine(
+  text: string,
+  opts?: { color?: boolean; theme?: UiTheme; width?: number },
+): string {
+  const width = getTermWidth(opts?.width);
+  const theme = opts?.theme ?? 'oled';
+  const color = supportsColor(opts?.color) && theme !== 'minimal';
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const body = truncateVisible(`💭 ${clean}`, Math.max(1, width - 1));
+  return color ? `${DIM_ITALIC}${body}${RESET}` : body;
+}
+
+export function renderDoneBadge(info: {
+  elapsedMs: number;
+  tokensUsed: number;
+  ok?: boolean;
+  color?: boolean;
+  theme?: UiTheme;
+  width?: number;
 }): string {
   const width = getTermWidth(info.width);
-  const color = supportsColor(info.color);
-  const a = TONE.accent;
-  const avatar = [
-    paint(' ╭─┬─╮ ', `${BOLD}${a}`, color),
-    paint('─┤ ◈ ├─', `${BOLD}${a}`, color),
-    paint(' ╰─┴─╯ ', `${BOLD}${a}`, color),
-  ];
-  const rightBudget = Math.max(12, width - 9);
-  const active = [info.provider, info.model].filter(Boolean).join(' / ');
-  const proto = info.protocol && info.protocol !== 'openai' ? ` [${info.protocol}]` : '';
-  const statusLine = active
-    ? `${active}${paint(proto, a, color)}`
-    : paint('Not connected · type /connect', DIM, color);
-  const right = [
-    `${paint('sniper-cli', `${BOLD}${a}`, color)} ${paint(`v${info.version}`, DIM, color)}`,
-    statusLine,
-    paint(shortenCwd(info.cwd, rightBudget), DIM, color),
-  ];
-  return avatar.map((left, i) => `${left}  ${truncateVisible(right[i] ?? '', rightBudget)}`).join('\n');
+  const theme = info.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(info.color) && !pal.minimal;
+  const ok = info.ok ?? true;
+  const eyes = ok ? '^ ^' : '─ ─';
+  const glyph = paint(ok ? '✓' : '×', ok ? pal.ok : pal.error, color);
+  const label = ok ? 'Done' : 'Failed';
+  const meta = `${formatElapsed(info.elapsedMs)} · ${formatTokens(info.tokensUsed)}`;
+  const line = `${paint(eyes, pal.muted, color)}  ${glyph} ${paint(label, pal.body, color)} ${paint(`· ${meta}`, pal.muted, color)}`;
+  return truncateVisible(line, width);
 }
 
-export function renderPromptDivider(width?: number, color?: boolean): string {
-  return paint('─'.repeat(getTermWidth(width)), TONE.default, supportsColor(color));
+export function renderPromptDivider(width?: number, color?: boolean, theme: UiTheme = 'oled'): string {
+  const pal = getPalette(theme);
+  return paint('─'.repeat(getTermWidth(width)), pal.border, supportsColor(color) && !pal.minimal);
 }
 
-export function renderPromptPrefix(color?: boolean): string {
-  return paint('❯ ', `${BOLD}${TONE.accent}`, supportsColor(color));
+export function renderPromptPrefix(color?: boolean, theme: UiTheme = 'oled'): string {
+  const pal = getPalette(theme);
+  return paint('❯ ', pal.brand, supportsColor(color) && !pal.minimal);
 }
 
 export function renderFooterBar(info: {
-  provider?: string; model?: string; protocol?: string; mode: string;
-  tokensUsed: number; tokenBudget: number; backupCount: number;
-  mcpCount?: number; width?: number; color?: boolean;
+  provider?: string;
+  model?: string;
+  protocol?: string;
+  effort?: string;
+  branch?: string;
+  mode: string;
+  tokensUsed: number;
+  tokenBudget: number;
+  backupCount: number;
+  mcpCount?: number;
+  width?: number;
+  color?: boolean;
+  theme?: UiTheme;
 }): string {
-  const parts = [info.mode, `${info.tokensUsed}/${info.tokenBudget}t`];
+  const theme = info.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(info.color) && !pal.minimal;
+  const parts: string[] = [info.mode];
+  if (info.effort) parts.push(info.effort);
+  parts.push(`${formatCompactNum(info.tokensUsed)}/${formatCompactNum(info.tokenBudget)}t`);
+  if (info.branch) parts.push(info.branch);
   if (info.backupCount > 0) parts.push(`undo:${info.backupCount}`);
-  if (info.mcpCount && info.mcpCount > 0) parts.push(`mcp:${info.mcpCount}`);
-  parts.push('/connect', '/help');
-  return paint(truncateVisible(parts.join(' · '), getTermWidth(info.width)), DIM, supportsColor(info.color));
+  if (info.mcpCount !== undefined && info.mcpCount > 0) parts.push(`mcp:${info.mcpCount}`);
+  parts.push('/help');
+  return paint(truncateVisible(parts.join(' · '), getTermWidth(info.width)), pal.muted, color);
 }
 
 export function formatToolEvent(
   kind: ToolEventKind,
   title: string,
   detail?: string,
-  opts?: { ok?: boolean; color?: boolean; width?: number },
+  opts?: { ok?: boolean; color?: boolean; width?: number; theme?: UiTheme },
 ): string {
   const width = getTermWidth(opts?.width);
-  const color = supportsColor(opts?.color);
+  const pal = getPalette(opts?.theme ?? 'oled');
+  const color = supportsColor(opts?.color) && !pal.minimal;
   const meta = TOOL_META[kind];
-  const out = wrapVisible(`${paint(meta.glyph, TONE[meta.tone], color)} ${paint(meta.label, BOLD, color)} ${title}`, width);
+  const header = `${paint(meta.glyph, toneCode(pal, meta.tone), color)} ${paint(meta.label, BOLD, color)} ${paint(title, pal.body, color)}`;
+  const out = wrapVisible(header, width);
   if (detail && detail.trim()) {
     const badge = opts?.ok === undefined ? ''
-      : `${paint(opts.ok ? '✓' : '✗', opts.ok ? TONE.ok : TONE.error, color)} `;
+      : `${paint(opts.ok ? '✓' : '×', opts.ok ? pal.ok : pal.error, color)} `;
     let first = true;
     for (const raw of detail.split(/\r?\n/)) {
       const lead = first ? 4 + visibleLen(badge) : 4;
       for (const w of wrapVisible(raw, Math.max(8, width - lead))) {
-        out.push(first ? `  ${paint('⎿', TONE.default, color)} ${badge}${w}` : `    ${w}`);
+        out.push(first ? `  ${paint('⎿', pal.muted, color)} ${badge}${paint(w, pal.muted, color)}` : `    ${paint(w, pal.muted, color)}`);
         first = false;
       }
     }
@@ -265,21 +504,22 @@ export function formatToolEvent(
 }
 
 export function renderFirewallCard(info: {
-  risk: string; command: string; reasons: string[]; width?: number; color?: boolean;
+  risk: string; command: string; reasons: string[];
+  width?: number; color?: boolean; theme?: UiTheme;
 }): string {
   const tone: BoxTone = info.risk === 'critical' || info.risk === 'high' ? 'error' : 'warn';
-  return renderBox(`FIREWALL • ${info.risk.toUpperCase()}`, [`$ ${info.command}`, ...info.reasons.map((r) => `• ${r}`)], {
-    width: info.width, color: info.color, tone,
+  return renderBox(`FIREWALL · ${info.risk.toUpperCase()}`, [`$ ${info.command}`, ...info.reasons.map((r) => `• ${r}`)], {
+    width: info.width, color: info.color, tone, theme: info.theme,
   });
 }
 
 export function renderScorecardBox(
   lines: string[],
   ok: boolean,
-  opts?: { width?: number; color?: boolean },
+  opts?: { width?: number; color?: boolean; theme?: UiTheme },
 ): string {
-  return renderBox(ok ? 'SCORECARD • PASS' : 'SCORECARD • WARN', lines, {
-    width: opts?.width, color: opts?.color, tone: ok ? 'ok' : 'warn',
+  return renderBox(ok ? 'SCORECARD · PASS' : 'SCORECARD · WARN', lines, {
+    width: opts?.width, color: opts?.color, tone: ok ? 'ok' : 'warn', theme: opts?.theme,
   });
 }
 
@@ -292,14 +532,15 @@ export function formatMenuLines<T>(
   prompt: string,
   options: SelectOption<T>[],
   state: { cursor: number; query?: string; pageSize?: number; scrollOffset?: number },
-  opts?: { color?: boolean; width?: number; numbered?: boolean },
+  opts?: { color?: boolean; width?: number; numbered?: boolean; theme?: UiTheme },
 ): string[] {
   const width = getTermWidth(opts?.width);
-  const color = supportsColor(opts?.color);
+  const pal = getPalette(opts?.theme ?? 'oled');
+  const color = supportsColor(opts?.color) && !pal.minimal;
   const pageSize = Math.max(1, state.pageSize ?? 10);
-  const lines = [truncateVisible(paint(prompt, BOLD, color), width)];
-  if (state.query !== undefined) lines.push(truncateVisible(`${paint('Filter:', DIM, color)} ${state.query}`, width));
-  if (options.length === 0) return [...lines, paint('  (no matches)', DIM, color)];
+  const lines = [truncateVisible(paint(prompt, pal.brand, color), width)];
+  if (state.query !== undefined) lines.push(truncateVisible(`${paint('Filter:', pal.muted, color)} ${state.query}`, width));
+  if (options.length === 0) return [...lines, paint('  (no matches)', pal.muted, color)];
 
   const start = Math.max(0, Math.min(state.scrollOffset ?? 0, Math.max(0, options.length - pageSize)));
   const slice = options.slice(start, start + pageSize);
@@ -308,15 +549,20 @@ export function formatMenuLines<T>(
     const opt = slice[i]!;
     const idx = start + i;
     if (opt.group && opt.group !== lastGroup) {
-      lines.push(truncateVisible(paint(`  ${opt.group}`, `${DIM}${TONE.accent}`, color), width));
+      lines.push(truncateVisible(paint(`  ${opt.group}`, `${DIM}${pal.body}`, color), width));
       lastGroup = opt.group;
     }
     const active = idx === state.cursor;
-    const prefix = opts?.numbered ? `${idx + 1}) ` : active ? paint('▸ ', TONE.accent, color) : '  ';
-    const label = active && !opts?.numbered ? paint(opt.label, `${BOLD}${TONE.accent}`, color) : opt.label;
-    lines.push(truncateVisible(`${prefix}${label}${opt.hint ? `  ${paint(opt.hint, DIM, color)}` : ''}`, width));
+    if (opts?.numbered) {
+      lines.push(truncateVisible(`${idx + 1}) ${opt.label}${opt.hint ? `  ${paint(opt.hint, pal.muted, color)}` : ''}`, width));
+    } else if (active) {
+      const raw = truncateVisible(`▸ ${opt.label}${opt.hint ? `  ${opt.hint}` : ''}`, width);
+      lines.push(paint(`${raw}${' '.repeat(Math.max(0, width - visibleLen(raw)))}`, pal.active, color));
+    } else {
+      lines.push(truncateVisible(`  ${paint(opt.label, pal.body, color)}${opt.hint ? `  ${paint(opt.hint, pal.muted, color)}` : ''}`, width));
+    }
   }
-  if (options.length > pageSize) lines.push(paint(`  (${start + 1}-${start + slice.length} of ${options.length})`, DIM, color));
+  if (options.length > pageSize) lines.push(paint(`  (${start + 1}-${start + slice.length} of ${options.length})`, pal.muted, color));
   return lines;
 }
 
@@ -324,19 +570,21 @@ export async function selectMenu<T = string>(
   prompt: string,
   options: SelectOption<T>[],
   io: UiIO,
-  opts?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; width?: number },
+  opts?: { searchable?: boolean; pageSize?: number; defaultIndex?: number; color?: boolean; width?: number; theme?: UiTheme },
 ): Promise<T | null> {
   if (options.length === 0) return null;
-  const color = supportsColor(opts?.color);
+  const theme = opts?.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(opts?.color) && !pal.minimal;
   const width = getTermWidth(opts?.width);
   const pageSize = Math.max(1, opts?.pageSize ?? 10);
   const defaultIdx = Math.max(0, Math.min(opts?.defaultIndex ?? 0, options.length - 1));
 
   if (!canUseRawTty(io)) {
     io.print(formatMenuLines(prompt, options, { cursor: defaultIdx, pageSize: options.length }, {
-      color, width, numbered: true,
+      color, width, numbered: true, theme,
     }).join('\n'));
-    const ans = (await io.ask(renderPromptPrefix(color))).trim();
+    const ans = (await io.ask(renderPromptPrefix(color, theme))).trim();
     if (!ans) return options[defaultIdx]!.value;
     if (/^(?:q|cancel)$/i.test(ans)) return null;
     if (/^\d+$/.test(ans)) {
@@ -363,13 +611,14 @@ export async function selectMenu<T = string>(
     if (cursor >= scrollOffset + pageSize) scrollOffset = cursor - pageSize + 1;
     const lines = formatMenuLines(prompt, filtered, {
       cursor, query: searchable ? query : undefined, pageSize, scrollOffset,
-    }, { color, width });
+    }, { color, width, theme });
     lines.push(truncateVisible(paint(
-      searchable ? '↑/↓ move • type filter • Enter ok • Esc cancel' : '↑/↓ j/k move • Enter ok • Esc cancel',
-      DIM, color,
+      searchable ? '↑/↓ move · type filter · Enter ok · Esc cancel' : '↑/↓ j/k move · Enter ok · Esc cancel',
+      pal.muted, color,
     ), width));
-    if (drawn > 0) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`);
-    process.stdout.write(`${lines.join('\n')}\n`);
+    const up = drawn > 0 ? `\x1b[${drawn}A\r` : '';
+    const body = lines.map((l) => `\x1b[2K${l}`).join('\n');
+    process.stdout.write(`${SYNC_START}${up}${body}\x1b[J\n${SYNC_END}`);
     drawn = lines.length;
   };
 
@@ -379,7 +628,7 @@ export async function selectMenu<T = string>(
       if (settled) return;
       settled = true;
       stdin.removeListener('data', onData);
-      if (drawn > 0) process.stdout.write(`\x1b[${drawn}A\r\x1b[J`);
+      if (drawn > 0) process.stdout.write(`${SYNC_START}\x1b[${drawn}A\r\x1b[J${SYNC_END}`);
       restoreStdin(wasRaw, prevEncoding);
       resolve(value);
     };
@@ -426,9 +675,11 @@ export async function selectMenu<T = string>(
 export async function confirmToggle(
   prompt: string,
   io: UiIO,
-  opts?: { defaultAllow?: boolean; color?: boolean },
+  opts?: { defaultAllow?: boolean; color?: boolean; theme?: UiTheme },
 ): Promise<boolean> {
-  const color = supportsColor(opts?.color);
+  const theme = opts?.theme ?? 'oled';
+  const pal = getPalette(theme);
+  const color = supportsColor(opts?.color) && !pal.minimal;
   if (!canUseRawTty(io)) {
     const ans = (await io.ask(`${prompt} [Allow / Deny] (y/N): `)).trim().toLowerCase();
     return ans === 'y' || ans === 'yes' || ans === 'allow';
@@ -438,9 +689,9 @@ export async function confirmToggle(
   const prevEncoding = stdin.readableEncoding;
   let allow = Boolean(opts?.defaultAllow);
   const draw = (): void => {
-    const yes = allow ? paint('[Allow]', `${BOLD}${TONE.ok}`, color) : paint(' Allow ', DIM, color);
-    const no = !allow ? paint('[Deny]', `${BOLD}${TONE.error}`, color) : paint(' Deny ', DIM, color);
-    process.stdout.write(`\r\x1b[K${prompt}  ${yes}  ${no}`);
+    const yes = allow ? paint(' Allow ', pal.active, color) : paint(' Allow ', pal.muted, color);
+    const no = !allow ? paint(' Deny ', pal.active, color) : paint(' Deny ', pal.muted, color);
+    process.stdout.write(`${SYNC_START}\r\x1b[2K${prompt}  ${yes}  ${no}${SYNC_END}`);
   };
   return new Promise<boolean>((resolve) => {
     let settled = false;
@@ -448,7 +699,7 @@ export async function confirmToggle(
       if (settled) return;
       settled = true;
       stdin.removeListener('data', onData);
-      process.stdout.write('\r\x1b[K');
+      process.stdout.write(`${SYNC_START}\r\x1b[2K${SYNC_END}`);
       restoreStdin(wasRaw, prevEncoding);
       resolve(ok);
     };
@@ -479,34 +730,47 @@ export async function confirmToggle(
 export class ActivitySpinner {
   private readonly stream: { write: (s: string) => unknown; isTTY?: boolean };
   private readonly color: boolean;
+  private readonly pal: Palette;
   private readonly active: boolean;
   private readonly width: number;
   private timer: NodeJS.Timeout | undefined;
   private frame = 0;
   private text = '';
+  private startedAt = 0;
+  private tokens = 0;
 
   constructor(opts?: {
     stream?: { write: (s: string) => unknown; isTTY?: boolean };
-    color?: boolean; enabled?: boolean; width?: number;
+    color?: boolean;
+    enabled?: boolean;
+    width?: number;
+    theme?: UiTheme;
   }) {
     this.stream = opts?.stream ?? process.stderr;
-    this.color = supportsColor(opts?.color);
+    this.pal = getPalette(opts?.theme ?? 'oled');
+    this.color = supportsColor(opts?.color) && !this.pal.minimal;
     this.width = getTermWidth(opts?.width);
-    this.active = opts?.enabled !== false && Boolean(this.stream.isTTY);
+    this.active = opts?.enabled !== false && !this.pal.minimal && Boolean(this.stream.isTTY);
   }
 
   private render(): void {
-    const glyph = paint(SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length]!, TONE.accent, this.color);
-    this.stream.write(`\r\x1b[K${glyph} ${truncateVisible(this.text, Math.max(1, this.width - 3))}`);
+    const glyph = paint(SPINNER_FRAMES[this.frame % SPINNER_FRAMES.length]!, this.pal.body, this.color);
+    const elapsed = formatElapsed(Date.now() - this.startedAt);
+    const tok = this.tokens > 0 ? ` · ${formatTokens(this.tokens)}` : '';
+    const suffix = paint(` · ${elapsed}${tok}`, this.pal.muted, this.color);
+    const textRoom = Math.max(1, this.width - 3 - visibleLen(suffix));
+    const line = `${glyph} ${paint(truncateVisible(this.text, textRoom), this.pal.body, this.color)}${suffix}`;
+    this.stream.write(`${SYNC_START}\r\x1b[2K${line}${SYNC_END}`);
     this.frame++;
   }
 
   start(text: string): void {
     this.text = text;
+    if (!this.timer) this.startedAt = Date.now();
     if (!this.active) return;
     this.render();
     if (!this.timer) {
-      this.timer = setInterval(() => this.render(), 80);
+      this.timer = setInterval(() => this.render(), 100);
       this.timer.unref();
     }
   }
@@ -516,20 +780,34 @@ export class ActivitySpinner {
     if (this.active && this.timer) this.render();
   }
 
+  setTokens(n: number): void {
+    this.tokens = Math.max(0, Math.floor(n));
+    if (this.active && this.timer) this.render();
+  }
+
   succeed(text?: string): void {
     const msg = text ?? this.text;
+    const elapsed = this.startedAt > 0 ? ` · ${formatElapsed(Date.now() - this.startedAt)}` : '';
+    const tok = this.tokens > 0 ? ` · ${formatTokens(this.tokens)}` : '';
     this.stop();
-    if (this.active) this.stream.write(`${paint('✓', TONE.ok, this.color)} ${truncateVisible(msg, this.width - 3)}\n`);
+    if (this.active) {
+      const line = `${paint('✓', this.pal.ok, this.color)} ${truncateVisible(`${msg}${elapsed}${tok}`, this.width - 3)}`;
+      this.stream.write(`${SYNC_START}${line}\n${SYNC_END}`);
+    }
   }
 
   fail(text?: string): void {
     const msg = text ?? this.text;
+    const elapsed = this.startedAt > 0 ? ` · ${formatElapsed(Date.now() - this.startedAt)}` : '';
     this.stop();
-    if (this.active) this.stream.write(`${paint('✗', TONE.error, this.color)} ${truncateVisible(msg, this.width - 3)}\n`);
+    if (this.active) {
+      const line = `${paint('×', this.pal.error, this.color)} ${truncateVisible(`${msg}${elapsed}`, this.width - 3)}`;
+      this.stream.write(`${SYNC_START}${line}\n${SYNC_END}`);
+    }
   }
 
   stop(): void {
     if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
-    if (this.active) this.stream.write('\r\x1b[K');
+    if (this.active) this.stream.write(`${SYNC_START}\r\x1b[2K${SYNC_END}`);
   }
 }

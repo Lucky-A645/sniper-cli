@@ -15,7 +15,7 @@ import type { ExecProbe, MediaExpectation } from './radar.js';
 import { smartRead } from './reader.js';
 import type { ImmortalShield } from './shield.js';
 import type { ToolEventKind } from './ui.js';
-import { saveCheckpoint, type CheckpointState, type TokenUsage } from './vault.js';
+import { saveCheckpoint, type CheckpointState, type EffortLevel, type TokenUsage } from './vault.js';
 
 export interface OrchestratorOptions {
   projectRoot: string;
@@ -38,6 +38,10 @@ export interface OrchestratorOptions {
   mcp?: Pick<McpManager, 'listTools' | 'callTool'>;
   projectMemory?: string;
   extraSecrets?: string[];
+  effort?: EffortLevel;
+  signal?: AbortSignal;
+  onToken?: (chunk: string) => void;
+  onThinking?: (chunk: string) => void;
 }
 
 export interface OrchestratorScorecard {
@@ -169,6 +173,51 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   let activeProvider = opts.shield.getActiveProviderId() ?? 'unknown';
   const filesChanged = new Set<string>(opts.checkpoint?.completedFiles ?? []);
 
+  const finalize = async (params: {
+    checklist: RequirementChecklist;
+    requirementsVerified: number;
+    requirementsTotal: number;
+    securityFindingsFound: number;
+    securityFindingsPatched: number;
+    remainingScanFindings: ScanFinding[];
+    buildTestStatus: OrchestratorScorecard['buildTestStatus'];
+    bouncerRoundsUsed: number;
+    bouncerPass: boolean;
+    mediaOk?: boolean;
+  }): Promise<OrchestratorScorecard> => {
+    const remainingHigh = params.remainingScanFindings.filter((f) => f.severity === 'high').length;
+    const ok = params.bouncerPass && params.buildTestStatus !== 'failed' && remainingHigh === 0 && (params.mediaOk ?? true) && !opts.signal?.aborted;
+    const card: OrchestratorScorecard = {
+      ok,
+      checklist: params.checklist,
+      requirementsVerified: params.requirementsVerified,
+      requirementsTotal: params.requirementsTotal,
+      securityFindingsFound: params.securityFindingsFound,
+      securityFindingsPatched: params.securityFindingsPatched,
+      remainingScanFindings: params.remainingScanFindings,
+      buildTestStatus: params.buildTestStatus,
+      activeProvider,
+      fallbackCount,
+      tokensUsed,
+      bouncerRoundsUsed: params.bouncerRoundsUsed,
+      ...(params.mediaOk !== undefined ? { mediaOk: params.mediaOk } : {}),
+      filesChanged: [...filesChanged],
+      summary: '',
+    };
+    card.summary = formatScorecard(card);
+    opts.onToolEvent?.('stage', 'Stage 5 · Scorecard', card.ok ? 'PASS' : 'FAIL', card.ok);
+    opts.onEvent?.(card.summary);
+    if (opts.checkpoint) {
+      opts.checkpoint.status = card.ok ? 'completed' : 'failed';
+      opts.checkpoint.completedFiles = [...filesChanged];
+      opts.checkpoint.tokensUsed = addUsage(initialCpTokens, tokensUsed);
+      if (activeProvider !== 'unknown') opts.checkpoint.activeProviderId = activeProvider;
+      opts.checkpoint.updatedAt = new Date().toISOString();
+      await saveCheckpoint(opts.checkpoint, opts.vaultDir);
+    }
+    return card;
+  };
+
   // Stage 0: Contract Lock
   const stage0Res = await opts.shield.chat({
     messages: [
@@ -178,16 +227,23 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
       },
       { role: 'user', content: opts.task },
     ],
+    effort: opts.effort,
+    signal: opts.signal,
   });
   tokensUsed = addUsage(tokensUsed, stage0Res.usage);
   fallbackCount += stage0Res.fallbackCount;
   activeProvider = opts.shield.getActiveProviderId() ?? stage0Res.providerId ?? activeProvider;
   const checklist = parseChecklist(stage0Res.content, opts.task);
   const totalItems = checklist.mustHaves.length + checklist.exclusions.length + checklist.checks.length;
+  const rawReqTotal = checklist.mustHaves.length + checklist.checks.length;
+  const requirementsTotal = rawReqTotal > 0 ? rawReqTotal : checklist.exclusions.length > 0 ? 1 : 0;
   opts.onEvent?.(
     `[Stage 0] Contract locked: ${totalItems} items (${checklist.mustHaves.length} must-haves, ${checklist.exclusions.length} exclusions, ${checklist.checks.length} checks)`,
   );
   opts.onToolEvent?.('stage', 'Stage 0 · Contract Lock', `${totalItems} item(s)`, true);
+  if (opts.signal?.aborted) {
+    return finalize({ checklist, requirementsVerified: 0, requirementsTotal, securityFindingsFound: 0, securityFindingsPatched: 0, remainingScanFindings: [], buildTestStatus: 'skipped', bouncerRoundsUsed: 0, bouncerPass: false });
+  }
 
   // Stage 1: Lazy Senior Builder
   opts.onEvent?.('[Stage 1] Running builder loop...');
@@ -210,11 +266,18 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     mcp: opts.mcp,
     projectMemory: opts.projectMemory,
     extraSecrets: opts.extraSecrets,
+    effort: opts.effort,
+    signal: opts.signal,
+    onToken: opts.onToken,
+    onThinking: opts.onThinking,
   });
   tokensUsed = addUsage(tokensUsed, diffUsage(stage1Res.tokensUsed, initialCpTokens));
   for (const f of stage1Res.filesChanged) filesChanged.add(f);
   let buildTestStatus: OrchestratorScorecard['buildTestStatus'] = stage1Res.testStatus;
   activeProvider = opts.shield.getActiveProviderId() ?? stage1Res.checkpoint.activeProviderId ?? activeProvider;
+  if (opts.signal?.aborted) {
+    return finalize({ checklist, requirementsVerified: 0, requirementsTotal, securityFindingsFound: 0, securityFindingsPatched: 0, remainingScanFindings: [], buildTestStatus, bouncerRoundsUsed: 0, bouncerPass: false });
+  }
 
   // Stage 2: Zero-Token Local Scan
   opts.onEvent?.('[Stage 2] Running zero-token local scan...');
@@ -227,6 +290,9 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   else if (stage2Scan.buildStatus === 'passed' && buildTestStatus === 'skipped') buildTestStatus = 'passed';
   opts.onEvent?.(`[Stage 2] Scanned ${stage2Scan.filesScanned} files (${stage2Scan.findings.length} findings)`);
   opts.onToolEvent?.('stage', 'Stage 2 · Zero-Token Scan', `${stage2Scan.filesScanned} files, ${stage2Scan.findings.length} finding(s)`, stage2Scan.findings.length === 0);
+  if (opts.signal?.aborted) {
+    return finalize({ checklist, requirementsVerified: 0, requirementsTotal, securityFindingsFound: stage2Scan.findings.length, securityFindingsPatched: 0, remainingScanFindings: stage2Scan.findings, buildTestStatus, bouncerRoundsUsed: 0, bouncerPass: false });
+  }
 
   // Stage 3: Red-Team Hacker Pass
   const projectFiles = await listSourceFiles(opts.projectRoot, { includeTests: false });
@@ -260,6 +326,8 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
           content: `Stage 2 findings:\n${stage2Summary}\n\nSecurity-critical context:\n${secContext || 'No matching source files.'}`,
         },
       ],
+      effort: opts.effort,
+      signal: opts.signal,
     });
     tokensUsed = addUsage(tokensUsed, redRes.usage);
     fallbackCount += redRes.fallbackCount;
@@ -267,6 +335,9 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
 
     const { stage2Keys, uniqueRed } = dedupeRedTeamFindings(stage2Scan.findings, parseRedTeamFindings(redRes.content));
     securityFindingsFound = stage2Keys.size + uniqueRed.length;
+    if (opts.signal?.aborted) {
+      return finalize({ checklist, requirementsVerified: 0, requirementsTotal, securityFindingsFound, securityFindingsPatched, remainingScanFindings, buildTestStatus, bouncerRoundsUsed: 0, bouncerPass: false });
+    }
 
     if (stage2Keys.size > 0 || uniqueRed.length > 0) {
       opts.onEvent?.(`[Stage 3] Patching ${securityFindingsFound} unique security finding(s)...`);
@@ -291,6 +362,10 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
         mcp: opts.mcp,
         projectMemory: opts.projectMemory,
         extraSecrets: opts.extraSecrets,
+        effort: opts.effort,
+        signal: opts.signal,
+        onToken: opts.onToken,
+        onThinking: opts.onThinking,
       });
       tokensUsed = addUsage(tokensUsed, patchRes.tokensUsed);
       for (const f of patchRes.filesChanged) filesChanged.add(f);
@@ -315,6 +390,9 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     opts.onEvent?.('[Stage 3] Skipped Red-Team pass (no security-critical files or Stage 2 findings).');
     opts.onToolEvent?.('stage', 'Stage 3 · Red-Team', 'skipped (clean)', true);
   }
+  if (opts.signal?.aborted) {
+    return finalize({ checklist, requirementsVerified: 0, requirementsTotal, securityFindingsFound, securityFindingsPatched, remainingScanFindings, buildTestStatus, bouncerRoundsUsed: 0, bouncerPass: false });
+  }
 
   // Stage 4: The Bouncer
   opts.onToolEvent?.('stage', 'Stage 4 · Bouncer', `max ${opts.maxBouncerRounds ?? 2} round(s)`);
@@ -338,21 +416,15 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
   activeProvider = opts.shield.getActiveProviderId() ?? activeProvider;
 
   // Stage 5: Honest Scorecard
-  const rawReqTotal = checklist.mustHaves.length + checklist.checks.length;
-  const requirementsTotal = rawReqTotal > 0 ? rawReqTotal : checklist.exclusions.length > 0 ? 1 : 0;
   const requirementsVerified = bouncer.verdict.verified.length > 0
     ? Math.min(requirementsTotal, bouncer.verdict.verified.length)
     : bouncer.verdict.pass && bouncer.verdict.missing.length === 0 && bouncer.verdict.violations.length === 0
       ? requirementsTotal
       : 0;
-  const remainingHigh = remainingScanFindings.filter((f) => f.severity === 'high').length;
   const mediaOk = bouncer.mediaVerified.length > 0
     ? bouncer.mediaVerified.every((m) => m.ok)
     : undefined;
-  const ok = bouncer.verdict.pass && buildTestStatus !== 'failed' && remainingHigh === 0 && (mediaOk ?? true);
-
-  const card: OrchestratorScorecard = {
-    ok,
+  return finalize({
     checklist,
     requirementsVerified,
     requirementsTotal,
@@ -360,26 +432,8 @@ export async function runOrchestrator(opts: OrchestratorOptions): Promise<Orches
     securityFindingsPatched,
     remainingScanFindings,
     buildTestStatus,
-    activeProvider,
-    fallbackCount,
-    tokensUsed,
     bouncerRoundsUsed: bouncer.roundsUsed,
+    bouncerPass: bouncer.verdict.pass,
     ...(mediaOk !== undefined ? { mediaOk } : {}),
-    filesChanged: [...filesChanged],
-    summary: '',
-  };
-  card.summary = formatScorecard(card);
-  opts.onToolEvent?.('stage', 'Stage 5 · Scorecard', card.ok ? 'PASS' : 'FAIL', card.ok);
-  opts.onEvent?.(card.summary);
-
-  if (opts.checkpoint) {
-    opts.checkpoint.status = card.ok ? 'completed' : 'failed';
-    opts.checkpoint.completedFiles = [...filesChanged];
-    opts.checkpoint.tokensUsed = addUsage(initialCpTokens, tokensUsed);
-    if (activeProvider !== 'unknown') opts.checkpoint.activeProviderId = activeProvider;
-    opts.checkpoint.updatedAt = new Date().toISOString();
-    await saveCheckpoint(opts.checkpoint, opts.vaultDir);
-  }
-
-  return card;
+  });
 }

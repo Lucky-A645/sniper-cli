@@ -214,10 +214,10 @@ describe('scanProjectZeroToken', () => {
     assert.deepEqual(res.findings, []);
   });
 
-  it('passes real self-audit on sniper-cli/src/ (all 13 source files)', async () => {
+  it('passes real self-audit on sniper-cli/src/ (all 14 source files)', async () => {
     const repoRoot = getRepoRoot();
     const res = await scanProjectZeroToken(repoRoot, { scanDir: 'src' });
-    assert.equal(res.filesScanned, 13);
+    assert.equal(res.filesScanned, 14);
     assert.deepEqual(res.findings, [], `Unexpected self-audit findings: ${JSON.stringify(res.findings)}`);
     assert.equal(res.ok, true);
   });

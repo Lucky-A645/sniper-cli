@@ -722,11 +722,11 @@ describe('Pro CLI UX (src/index.ts)', () => {
   });
 });
 
-describe('Phase 4 Stage 2 Self-Audit across all 12 src/ files', () => {
-  it('scans all 13 files in sniper-cli/src/ with zero findings', async () => {
+describe('Stage 2 Self-Audit across all 14 src/ files', () => {
+  it('scans all 14 files in sniper-cli/src/ with zero findings', async () => {
     const repoRoot = getRepoRoot();
     const res = await scanProjectZeroToken(repoRoot, { scanDir: 'src' });
-    assert.equal(res.filesScanned, 13);
+    assert.equal(res.filesScanned, 14);
     assert.deepEqual(res.findings, [], `Unexpected self-audit findings: ${JSON.stringify(res.findings)}`);
     assert.equal(res.ok, true);
   });

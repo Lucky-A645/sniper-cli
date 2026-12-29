@@ -1,6 +1,6 @@
 {
   "name": "sniper-cli",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "100% local, zero-account, zero-runtime-dependency terminal agentic coding CLI",
   "type": "module",
   "bin": {

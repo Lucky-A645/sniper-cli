@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 
 export type AgentMode = 'fast' | 'loop' | 'orchestrator' | 'auto';
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini';
+export type EffortLevel = 'off' | 'low' | 'medium' | 'high' | 'max';
+export type UiTheme = 'oled' | 'amber' | 'minimal';
 
 export interface ProviderConfig {
   id: string;
@@ -38,6 +40,21 @@ export interface SniperConfig {
   maxTokensBudget: number;
   providers: ProviderConfig[];
   mcpServers?: Record<string, McpServerConfig>;
+  effort?: EffortLevel;
+  theme?: UiTheme;
+}
+
+export interface SessionRecord {
+  id: string;
+  projectRoot: string;
+  title: string;
+  mode: AgentMode;
+  messages: ChatMessage[];
+  tokensUsed: TokenUsage;
+  activeProviderId?: string;
+  createdAt: string;
+  updatedAt: string;
+  status: 'running' | 'paused' | 'completed' | 'failed';
 }
 
 export interface ChatMessage {
@@ -224,6 +241,9 @@ const ENV_FILES = [
 ] as const;
 
 const VALID_MODES = new Set<AgentMode>(['fast', 'loop', 'orchestrator', 'auto']);
+const VALID_EFFORTS = new Set<EffortLevel>(['off', 'low', 'medium', 'high', 'max']);
+const VALID_THEMES = new Set<UiTheme>(['oled', 'amber', 'minimal']);
+const SESSION_ID_RE = /^[a-zA-Z0-9_-]+$/;
 
 const BENIGN_ENV_VALUES = new Set([
   'true',
@@ -506,6 +526,15 @@ export async function loadConfig(overrideDir?: string): Promise<SniperConfig> {
     }
   }
 
+  const effort =
+    typeof parsed.effort === 'string' && VALID_EFFORTS.has(parsed.effort as EffortLevel)
+      ? (parsed.effort as EffortLevel)
+      : undefined;
+  const theme =
+    typeof parsed.theme === 'string' && VALID_THEMES.has(parsed.theme as UiTheme)
+      ? (parsed.theme as UiTheme)
+      : undefined;
+
   return {
     version: 1,
     mode,
@@ -513,6 +542,8 @@ export async function loadConfig(overrideDir?: string): Promise<SniperConfig> {
     maxTokensBudget,
     providers,
     ...(Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+    ...(effort ? { effort } : {}),
+    ...(theme ? { theme } : {}),
   };
 }
 
@@ -536,6 +567,10 @@ export async function saveConfig(
     }
   }
 
+  const effort =
+    config.effort && VALID_EFFORTS.has(config.effort) ? config.effort : undefined;
+  const theme = config.theme && VALID_THEMES.has(config.theme) ? config.theme : undefined;
+
   const normalized: SniperConfig = {
     version: 1,
     mode: VALID_MODES.has(config.mode) ? config.mode : DEFAULT_CONFIG.mode,
@@ -546,6 +581,8 @@ export async function saveConfig(
       baseUrl: normalizeBaseUrl(p.baseUrl),
     })),
     ...(mcpServers && Object.keys(mcpServers).length > 0 ? { mcpServers } : {}),
+    ...(effort ? { effort } : {}),
+    ...(theme ? { theme } : {}),
   };
 
   await atomicWriteJson(configPath, normalized);
@@ -606,6 +643,99 @@ export async function clearCheckpoint(projectRoot: string, overrideDir?: string)
   const checkpointPath = getCheckpointPath(projectRoot, overrideDir);
   try {
     await unlink(checkpointPath);
+  } catch (err) {
+    if (!isEnoent(err)) throw err;
+  }
+}
+
+export function getSessionsDir(overrideDir?: string): string {
+  return path.join(getVaultDir(overrideDir), 'sessions');
+}
+
+function getSessionPath(id: string, overrideDir?: string): string {
+  if (!SESSION_ID_RE.test(id)) {
+    throw new Error(`Invalid session id: ${id}`);
+  }
+  return path.join(getSessionsDir(overrideDir), `${id}.json`);
+}
+
+export async function saveSession(
+  session: SessionRecord,
+  overrideDir?: string,
+): Promise<string> {
+  const sessionsDir = getSessionsDir(overrideDir);
+  const sessionPath = getSessionPath(session.id, overrideDir);
+  assertNotInsideProject(sessionsDir, session.projectRoot);
+  assertNotInsideProject(sessionPath, session.projectRoot);
+  await ensureVaultDir(overrideDir, session.projectRoot);
+  await mkdir(sessionsDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    await chmod(sessionsDir, 0o700);
+  }
+  await atomicWriteJson(sessionPath, session);
+  return sessionPath;
+}
+
+export async function loadSession(
+  id: string,
+  overrideDir?: string,
+): Promise<SessionRecord | null> {
+  const sessionPath = getSessionPath(id, overrideDir);
+  let rawText: string;
+  try {
+    await tightenFileMode(sessionPath);
+    rawText = await readFile(sessionPath, 'utf8');
+  } catch (err) {
+    if (isEnoent(err)) return null;
+    throw err;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error(`Corrupt session file: ${sessionPath}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`Corrupt session file (expected JSON object): ${sessionPath}`);
+  }
+  return parsed as unknown as SessionRecord;
+}
+
+export async function listSessions(
+  projectRoot?: string,
+  overrideDir?: string,
+): Promise<SessionRecord[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(getSessionsDir(overrideDir));
+  } catch (err) {
+    if (isEnoent(err)) return [];
+    throw err;
+  }
+  const targetRoot = projectRoot ? path.resolve(projectRoot) : undefined;
+  const sessions: SessionRecord[] = [];
+  for (const name of entries) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    if (!SESSION_ID_RE.test(id)) continue;
+    let session: SessionRecord | null;
+    try {
+      session = await loadSession(id, overrideDir);
+    } catch (err) {
+      if (err instanceof Error) continue;
+      throw err;
+    }
+    if (!session) continue;
+    if (targetRoot && path.resolve(session.projectRoot) !== targetRoot) continue;
+    sessions.push(session);
+  }
+  return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function deleteSession(id: string, overrideDir?: string): Promise<void> {
+  const sessionPath = getSessionPath(id, overrideDir);
+  try {
+    await unlink(sessionPath);
   } catch (err) {
     if (!isEnoent(err)) throw err;
   }

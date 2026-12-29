@@ -30,4 +30,4 @@ try {
   Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }
 
-Write-Host "Installed sniper-cli v0.2.1 — Run: sniper"
+Write-Host "Installed sniper-cli v0.3.0 — Run: sniper"

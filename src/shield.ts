@@ -5,6 +5,7 @@ import {
   scrubSecrets,
   type ChatMessage,
   type CheckpointState,
+  type EffortLevel,
   type ProviderConfig,
   type ProviderProtocol,
   type TokenUsage,
@@ -47,10 +48,15 @@ export interface ChatRequest {
   responseFormat?: unknown;
   checkpoint?: CheckpointState;
   vaultDir?: string;
+  effort?: EffortLevel;
+  onToken?: (chunk: string) => void;
+  onThinking?: (chunk: string) => void;
+  signal?: AbortSignal;
 }
 
 export interface ChatResponse {
   content: string;
+  thinking?: string;
   toolCalls?: unknown[];
   providerId: string;
   model: string;
@@ -411,6 +417,77 @@ interface RequestOptions {
   maxTokens?: number;
   tools?: unknown[];
   responseFormat?: unknown;
+  effort?: EffortLevel;
+  disableEffort?: boolean;
+  stream?: boolean;
+}
+
+const ANTHROPIC_THINKING_BUDGET: Partial<Record<EffortLevel, number>> = {
+  low: 2048,
+  medium: 6000,
+  high: 12000,
+  max: 24000,
+};
+
+const GEMINI_THINKING_BUDGET: Record<EffortLevel, number> = {
+  off: 0,
+  low: 1024,
+  medium: 4096,
+  high: 8192,
+  max: 16384,
+};
+
+const STREAM_FALLBACK_STATUSES = new Set([400, 404, 415, 501]);
+
+function makeAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error && signal.reason.name === 'AbortError') return signal.reason;
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (err instanceof Error && err.name === 'AbortError');
+}
+
+function combineSignals(
+  userSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  if (!userSignal) {
+    return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => undefined };
+  }
+  if (typeof AbortSignal.any === 'function') {
+    return {
+      signal: AbortSignal.any([userSignal, AbortSignal.timeout(timeoutMs)]),
+      cleanup: () => undefined,
+    };
+  }
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort(userSignal.reason ?? makeAbortError(userSignal));
+  if (userSignal.aborted) {
+    onAbort();
+    return { signal: controller.signal, cleanup: () => undefined };
+  }
+  userSignal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => {
+    const err = new Error(`Request timed out after ${timeoutMs}ms`);
+    err.name = 'TimeoutError';
+    controller.abort(err);
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      userSignal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
+function isEffortUnsupported(protocol: ProviderProtocol, errText: string): boolean {
+  if (protocol === 'anthropic') return /thinking|budget/i.test(errText);
+  if (protocol === 'gemini') return /thinking|unknown/i.test(errText);
+  return /reasoning|effort|unknown/i.test(errText);
 }
 
 function buildAnthropicBody(
@@ -469,11 +546,21 @@ function buildAnthropicBody(
     }
   }
 
+  const effortBudget =
+    opts.effort && !opts.disableEffort ? ANTHROPIC_THINKING_BUDGET[opts.effort] : undefined;
+  const maxTokens =
+    effortBudget !== undefined
+      ? Math.max(opts.maxTokens ?? 4096, effortBudget + 2048)
+      : (opts.maxTokens ?? 4096);
   const body: Record<string, unknown> = {
     model,
-    max_tokens: opts.maxTokens ?? 4096,
+    max_tokens: maxTokens,
     messages: out,
   };
+  if (effortBudget !== undefined) {
+    body.thinking = { type: 'enabled', budget_tokens: effortBudget };
+  }
+  if (opts.stream) body.stream = true;
   if (systemParts.length > 0) body.system = systemParts.join('\n\n');
   if (opts.temperature !== undefined) body.temperature = opts.temperature;
   if (opts.tools && opts.tools.length > 0) {
@@ -533,6 +620,9 @@ function buildGeminiBody(messages: ChatMessage[], opts: RequestOptions): Record<
   const generationConfig: Record<string, unknown> = {};
   if (opts.temperature !== undefined) generationConfig.temperature = opts.temperature;
   if (opts.maxTokens !== undefined) generationConfig.maxOutputTokens = opts.maxTokens;
+  if (opts.effort !== undefined && !opts.disableEffort) {
+    generationConfig.thinkingConfig = { thinkingBudget: GEMINI_THINKING_BUDGET[opts.effort] };
+  }
   if (Object.keys(generationConfig).length > 0) body.generationConfig = generationConfig;
 
   if (opts.tools && opts.tools.length > 0) {
@@ -563,6 +653,7 @@ function buildProviderRequest(
       url: `${stripTrailingV1(provider.baseUrl)}/v1/messages`,
       headers: {
         'Content-Type': 'application/json',
+        ...(opts.stream ? { Accept: 'text/event-stream, application/json' } : {}),
         ...(apiKey.length > 0 ? { 'x-api-key': apiKey } : {}),
         'anthropic-version': ANTHROPIC_VERSION,
         ...provider.extraHeaders,
@@ -573,11 +664,13 @@ function buildProviderRequest(
 
   if (protocol === 'gemini') {
     const cleanModel = provider.model.replace(/^models\//, '');
+    const action = opts.stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
     return {
       protocol,
-      url: `${resolveGeminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      url: `${resolveGeminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(cleanModel)}:${action}`,
       headers: {
         'Content-Type': 'application/json',
+        ...(opts.stream ? { Accept: 'text/event-stream, application/json' } : {}),
         ...(apiKey.length > 0 ? { 'x-goog-api-key': apiKey } : {}),
         ...provider.extraHeaders,
       },
@@ -590,11 +683,16 @@ function buildProviderRequest(
   if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
   if (opts.tools !== undefined) body.tools = opts.tools;
   if (opts.responseFormat !== undefined) body.response_format = opts.responseFormat;
+  if (opts.stream) body.stream = true;
+  if (opts.effort && opts.effort !== 'off' && !opts.disableEffort) {
+    body.reasoning_effort = opts.effort === 'max' ? 'high' : opts.effort;
+  }
   return {
     protocol,
     url: `${provider.baseUrl}/chat/completions`,
     headers: {
       'Content-Type': 'application/json',
+      ...(opts.stream ? { Accept: 'text/event-stream, application/json' } : {}),
       ...(apiKey.length > 0 ? { Authorization: `Bearer ${apiKey}` } : {}),
       ...provider.extraHeaders,
     },
@@ -602,19 +700,29 @@ function buildProviderRequest(
   };
 }
 
+interface ParsedProviderResult {
+  content: string;
+  thinking?: string;
+  toolCalls?: unknown[];
+  usage: TokenUsage;
+}
+
 function parseProviderResponse(
   protocol: ProviderProtocol,
   json: unknown,
   messages: ChatMessage[],
-): { content: string; toolCalls?: unknown[]; usage: TokenUsage } {
+): ParsedProviderResult {
   if (protocol === 'anthropic') {
     const blocks = isPlainObject(json) && Array.isArray(json.content) ? json.content : [];
     const textParts: string[] = [];
+    const thinkingParts: string[] = [];
     const toolCalls: unknown[] = [];
     blocks.forEach((block, idx) => {
       if (!isPlainObject(block)) return;
       if (block.type === 'text' && typeof block.text === 'string') {
         textParts.push(block.text);
+      } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+        thinkingParts.push(block.thinking);
       } else if (block.type === 'tool_use') {
         const name = typeof block.name === 'string' ? block.name : '';
         toolCalls.push({
@@ -625,6 +733,7 @@ function parseProviderResponse(
       }
     });
     const content = textParts.join('');
+    const thinking = thinkingParts.join('');
     const rawUsage = isPlainObject(json) && isPlainObject(json.usage) ? json.usage : undefined;
     const prompt = typeof rawUsage?.input_tokens === 'number' ? rawUsage.input_tokens : undefined;
     const completion =
@@ -633,7 +742,12 @@ function parseProviderResponse(
       prompt !== undefined && completion !== undefined
         ? { prompt, completion, total: prompt + completion }
         : extractUsage(undefined, messages, content, toolCalls.length > 0 ? toolCalls : undefined);
-    return { content, ...(toolCalls.length > 0 ? { toolCalls } : {}), usage };
+    return {
+      content,
+      ...(thinking ? { thinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage,
+    };
   }
 
   if (protocol === 'gemini') {
@@ -642,10 +756,13 @@ function parseProviderResponse(
     const contentObj = first && isPlainObject(first.content) ? first.content : undefined;
     const parts = contentObj && Array.isArray(contentObj.parts) ? contentObj.parts : [];
     const textParts: string[] = [];
+    const thinkingParts: string[] = [];
     const toolCalls: unknown[] = [];
     parts.forEach((part, idx) => {
       if (!isPlainObject(part)) return;
-      if (typeof part.text === 'string') {
+      if (part.thought === true && typeof part.text === 'string') {
+        thinkingParts.push(part.text);
+      } else if (typeof part.text === 'string') {
         textParts.push(part.text);
       } else if (isPlainObject(part.functionCall)) {
         const name = typeof part.functionCall.name === 'string' ? part.functionCall.name : '';
@@ -657,6 +774,7 @@ function parseProviderResponse(
       }
     });
     const content = textParts.join('');
+    const thinking = thinkingParts.join('');
     const meta =
       isPlainObject(json) && isPlainObject(json.usageMetadata) ? json.usageMetadata : undefined;
     const prompt = typeof meta?.promptTokenCount === 'number' ? meta.promptTokenCount : undefined;
@@ -667,7 +785,12 @@ function parseProviderResponse(
       prompt !== undefined && completion !== undefined
         ? { prompt, completion, total: total ?? prompt + completion }
         : extractUsage(undefined, messages, content, toolCalls.length > 0 ? toolCalls : undefined);
-    return { content, ...(toolCalls.length > 0 ? { toolCalls } : {}), usage };
+    return {
+      content,
+      ...(thinking ? { thinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage,
+    };
   }
 
   const choices = isPlainObject(json) && Array.isArray(json.choices) ? json.choices : [];
@@ -675,6 +798,12 @@ function parseProviderResponse(
   const message =
     firstChoice && isPlainObject(firstChoice.message) ? firstChoice.message : undefined;
   const content = message ? extractMessageContent(message.content) : '';
+  const thinking =
+    message && typeof message.reasoning_content === 'string'
+      ? message.reasoning_content
+      : message && typeof message.reasoning === 'string'
+        ? message.reasoning
+        : '';
   const toolCalls = message && Array.isArray(message.tool_calls) ? message.tool_calls : undefined;
   const usage = extractUsage(
     isPlainObject(json) ? json.usage : undefined,
@@ -682,7 +811,242 @@ function parseProviderResponse(
     content,
     toolCalls,
   );
-  return { content, ...(toolCalls !== undefined ? { toolCalls } : {}), usage };
+  return {
+    content,
+    ...(thinking ? { thinking } : {}),
+    ...(toolCalls !== undefined ? { toolCalls } : {}),
+    usage,
+  };
+}
+
+async function consumeSseResponse(
+  protocol: ProviderProtocol,
+  res: Response,
+  messages: ChatMessage[],
+  onToken?: (chunk: string) => void,
+  onThinking?: (chunk: string) => void,
+): Promise<{ parsed: ParsedProviderResult; raw: unknown }> {
+  const ct = res.headers.get('content-type') ?? '';
+  if (!res.body || (ct.includes('application/json') && !ct.includes('text/event-stream'))) {
+    const json: unknown = await res.json();
+    const parsed = parseProviderResponse(protocol, json, messages);
+    if (parsed.thinking) onThinking?.(parsed.thinking);
+    if (parsed.content) onToken?.(parsed.content);
+    return { parsed, raw: json };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let rawFallback = '';
+  let sawDataLine = false;
+
+  const contentParts: string[] = [];
+  const thinkingParts: string[] = [];
+  const openaiTools = new Map<number, { id: string; name: string; arguments: string }>();
+  const anthropicTools = new Map<number, { id: string; name: string; arguments: string }>();
+  const geminiTools: unknown[] = [];
+  let promptTokens: number | undefined;
+  let completionTokens: number | undefined;
+  let totalTokens: number | undefined;
+  let lastJson: unknown;
+
+  const emitToken = (chunk: string): void => {
+    if (!chunk) return;
+    contentParts.push(chunk);
+    onToken?.(chunk);
+  };
+  const emitThinking = (chunk: string): void => {
+    if (!chunk) return;
+    thinkingParts.push(chunk);
+    onThinking?.(chunk);
+  };
+
+  const handleData = (raw: string): void => {
+    const payload = raw.trim();
+    if (!payload || payload === '[DONE]') return;
+    let json: unknown;
+    try {
+      json = JSON.parse(payload);
+    } catch (err) {
+      if (err instanceof SyntaxError) return;
+      throw err;
+    }
+    if (!isPlainObject(json)) return;
+    lastJson = json;
+
+    if (protocol === 'anthropic') {
+      if (json.type === 'message_start' && isPlainObject(json.message) && isPlainObject(json.message.usage)) {
+        const u = json.message.usage;
+        if (typeof u.input_tokens === 'number') promptTokens = u.input_tokens;
+        if (typeof u.output_tokens === 'number') completionTokens = u.output_tokens;
+      } else if (json.type === 'content_block_start' && isPlainObject(json.content_block)) {
+        const idx = typeof json.index === 'number' ? json.index : anthropicTools.size;
+        const block = json.content_block;
+        if (block.type === 'tool_use') {
+          anthropicTools.set(idx, {
+            id: typeof block.id === 'string' && block.id ? block.id : `ant_${idx}`,
+            name: typeof block.name === 'string' ? block.name : '',
+            arguments:
+              isPlainObject(block.input) && Object.keys(block.input).length > 0
+                ? JSON.stringify(block.input)
+                : '',
+          });
+        } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+          emitThinking(block.thinking);
+        } else if (block.type === 'text' && typeof block.text === 'string') {
+          emitToken(block.text);
+        }
+      } else if (json.type === 'content_block_delta' && isPlainObject(json.delta)) {
+        const idx = typeof json.index === 'number' ? json.index : 0;
+        const delta = json.delta;
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          emitToken(delta.text);
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          emitThinking(delta.thinking);
+        } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          const entry = anthropicTools.get(idx);
+          if (entry) entry.arguments += delta.partial_json;
+        }
+      } else if (json.type === 'message_delta' && isPlainObject(json.usage)) {
+        const u = json.usage;
+        if (typeof u.input_tokens === 'number') promptTokens = u.input_tokens;
+        if (typeof u.output_tokens === 'number') completionTokens = u.output_tokens;
+      }
+      return;
+    }
+
+    if (protocol === 'gemini') {
+      const candidates = Array.isArray(json.candidates) ? json.candidates : [];
+      const first = isPlainObject(candidates[0]) ? candidates[0] : undefined;
+      const contentObj = first && isPlainObject(first.content) ? first.content : undefined;
+      const parts = contentObj && Array.isArray(contentObj.parts) ? contentObj.parts : [];
+      for (const part of parts) {
+        if (!isPlainObject(part)) continue;
+        if (part.thought === true && typeof part.text === 'string') {
+          emitThinking(part.text);
+        } else if (typeof part.text === 'string') {
+          emitToken(part.text);
+        } else if (isPlainObject(part.functionCall)) {
+          const name = typeof part.functionCall.name === 'string' ? part.functionCall.name : '';
+          geminiTools.push({
+            id: `gem_${geminiTools.length}_${name}`,
+            type: 'function',
+            function: { name, arguments: JSON.stringify(part.functionCall.args ?? {}) },
+          });
+        }
+      }
+      if (isPlainObject(json.usageMetadata)) {
+        const meta = json.usageMetadata;
+        if (typeof meta.promptTokenCount === 'number') promptTokens = meta.promptTokenCount;
+        if (typeof meta.candidatesTokenCount === 'number') completionTokens = meta.candidatesTokenCount;
+        if (typeof meta.totalTokenCount === 'number') totalTokens = meta.totalTokenCount;
+      }
+      return;
+    }
+
+    const choices = Array.isArray(json.choices) ? json.choices : [];
+    const first = isPlainObject(choices[0]) ? choices[0] : undefined;
+    const delta = first && isPlainObject(first.delta) ? first.delta : undefined;
+    if (delta) {
+      if (typeof delta.reasoning_content === 'string') emitThinking(delta.reasoning_content);
+      else if (typeof delta.reasoning === 'string') emitThinking(delta.reasoning);
+      if (typeof delta.content === 'string') emitToken(delta.content);
+      if (Array.isArray(delta.tool_calls)) {
+        for (const frag of delta.tool_calls) {
+          if (!isPlainObject(frag)) continue;
+          const idx = typeof frag.index === 'number' ? frag.index : 0;
+          const existing = openaiTools.get(idx) ?? { id: '', name: '', arguments: '' };
+          if (typeof frag.id === 'string' && frag.id) existing.id += frag.id;
+          if (isPlainObject(frag.function)) {
+            if (typeof frag.function.name === 'string') existing.name += frag.function.name;
+            if (typeof frag.function.arguments === 'string') {
+              existing.arguments += frag.function.arguments;
+            }
+          }
+          openaiTools.set(idx, existing);
+        }
+      }
+    }
+    if (isPlainObject(json.usage)) {
+      const u = json.usage;
+      if (typeof u.prompt_tokens === 'number') promptTokens = u.prompt_tokens;
+      if (typeof u.completion_tokens === 'number') completionTokens = u.completion_tokens;
+      if (typeof u.total_tokens === 'number') totalTokens = u.total_tokens;
+    }
+  };
+
+  const processLine = (line: string): void => {
+    const trimmed = line.trimStart();
+    if (trimmed.startsWith('data:')) {
+      sawDataLine = true;
+      handleData(trimmed.slice(5));
+    }
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const text = decoder.decode(value, { stream: true });
+      if (!sawDataLine) rawFallback += text;
+      buffer += text;
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        processLine(line);
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) {
+      if (!sawDataLine) rawFallback += tail;
+      buffer += tail;
+    }
+    if (buffer.trim()) processLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!sawDataLine && rawFallback.trim().startsWith('{')) {
+    const json: unknown = JSON.parse(rawFallback);
+    const parsed = parseProviderResponse(protocol, json, messages);
+    if (parsed.thinking) onThinking?.(parsed.thinking);
+    if (parsed.content) onToken?.(parsed.content);
+    return { parsed, raw: json };
+  }
+
+  const content = contentParts.join('');
+  const thinking = thinkingParts.join('');
+  const toolCalls: unknown[] =
+    protocol === 'gemini'
+      ? geminiTools
+      : Array.from((protocol === 'anthropic' ? anthropicTools : openaiTools).entries())
+          .sort(([a], [b]) => a - b)
+          .map(([idx, entry]) => ({
+            id: entry.id || `${protocol === 'anthropic' ? 'ant' : 'call'}_${idx}_${entry.name}`,
+            type: 'function',
+            function: { name: entry.name, arguments: entry.arguments || '{}' },
+          }));
+
+  const usage =
+    promptTokens !== undefined && completionTokens !== undefined
+      ? {
+          prompt: promptTokens,
+          completion: completionTokens,
+          total: totalTokens ?? promptTokens + completionTokens,
+        }
+      : extractUsage(undefined, messages, content, toolCalls.length > 0 ? toolCalls : undefined);
+
+  return {
+    parsed: {
+      content,
+      ...(thinking ? { thinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      usage,
+    },
+    raw: lastJson,
+  };
 }
 
 export class ImmortalShield {
@@ -816,10 +1180,12 @@ export class ImmortalShield {
     const scrubbedTools =
       req.tools !== undefined ? (scrubValue(req.tools, secrets) as unknown[]) : undefined;
 
+    const wantsStream = Boolean(req.onToken || req.onThinking);
     let fallbackCount = 0;
     let fullCycles = 0;
 
     for (;;) {
+      if (req.signal?.aborted) throw makeAbortError(req.signal);
       const now = this.nowImpl();
       const available = this.providers.filter((p) => p.cooldownUntil <= now);
 
@@ -862,6 +1228,7 @@ export class ImmortalShield {
         }
 
         while (remaining > 0) {
+          if (req.signal?.aborted) throw makeAbortError(req.signal);
           const sec = Math.ceil(remaining / 1000);
           this.emit({
             type: 'cooldown',
@@ -871,6 +1238,7 @@ export class ImmortalShield {
           });
           const chunk = Math.min(1000, remaining);
           await this.sleepImpl(chunk);
+          if (req.signal?.aborted) throw makeAbortError(req.signal);
           remaining -= chunk;
         }
 
@@ -885,6 +1253,7 @@ export class ImmortalShield {
       }
 
       for (let i = 0; i < available.length; i += 1) {
+        if (req.signal?.aborted) throw makeAbortError(req.signal);
         const state = available[i]!;
         const nextProvider = available[i + 1];
         this.emit({
@@ -893,133 +1262,186 @@ export class ImmortalShield {
           model: state.config.model,
         });
 
-        const built = buildProviderRequest(state.config, scrubbedMessages, {
-          temperature: req.temperature,
-          maxTokens: req.maxTokens,
-          tools: scrubbedTools,
-          responseFormat: req.responseFormat,
-        });
+        let disableEffort = false;
+        let disableStream = !wantsStream;
 
-        let res: Response;
-        try {
-          res = await this.fetchImpl(built.url, {
-            method: 'POST',
-            headers: built.headers,
-            body: JSON.stringify(built.body),
-            signal: AbortSignal.timeout(this.requestTimeoutMs),
+        for (;;) {
+          if (req.signal?.aborted) throw makeAbortError(req.signal);
+          const built = buildProviderRequest(state.config, scrubbedMessages, {
+            temperature: req.temperature,
+            maxTokens: req.maxTokens,
+            tools: scrubbedTools,
+            responseFormat: req.responseFormat,
+            effort: req.effort,
+            disableEffort,
+            stream: !disableStream,
           });
-        } catch (err) {
-          state.consecutiveErrors += 1;
-          const retryAfterMs = Math.min(
-            this.maxBackoffMs,
-            this.baseBackoffMs * 2 ** (state.consecutiveErrors - 1),
-          );
-          const reason = scrubSecrets(err instanceof Error ? err.message : String(err), secrets);
-          fallbackCount += 1;
-          this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id);
-          continue;
-        }
+          const combined = combineSignals(req.signal, this.requestTimeoutMs);
 
-        if (res.ok) {
-          let json: unknown;
+          let res: Response;
           try {
-            json = await res.json();
+            res = await this.fetchImpl(built.url, {
+              method: 'POST',
+              headers: built.headers,
+              body: JSON.stringify(built.body),
+              signal: combined.signal,
+            });
           } catch (err) {
+            combined.cleanup();
+            if (isAbortError(err, req.signal)) throw makeAbortError(req.signal);
             state.consecutiveErrors += 1;
             const retryAfterMs = Math.min(
               this.maxBackoffMs,
               this.baseBackoffMs * 2 ** (state.consecutiveErrors - 1),
             );
-            const reason = scrubSecrets(
-              err instanceof Error ? `Invalid JSON response: ${err.message}` : 'Invalid JSON response',
-              secrets,
-            );
+            const reason = scrubSecrets(err instanceof Error ? err.message : String(err), secrets);
             fallbackCount += 1;
-            this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id, res.status);
+            this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id);
+            break;
+          }
+
+          if (res.ok) {
+            let parsed: ParsedProviderResult;
+            let raw: unknown;
+            try {
+              if (!disableStream) {
+                const streamed = await consumeSseResponse(
+                  built.protocol,
+                  res,
+                  scrubbedMessages,
+                  req.onToken,
+                  req.onThinking,
+                );
+                parsed = streamed.parsed;
+                raw = streamed.raw;
+              } else {
+                raw = await res.json();
+                parsed = parseProviderResponse(built.protocol, raw, scrubbedMessages);
+                if (wantsStream) {
+                  if (parsed.thinking) req.onThinking?.(parsed.thinking);
+                  if (parsed.content) req.onToken?.(parsed.content);
+                }
+              }
+            } catch (err) {
+              if (isAbortError(err, req.signal)) throw makeAbortError(req.signal);
+              state.consecutiveErrors += 1;
+              const retryAfterMs = Math.min(
+                this.maxBackoffMs,
+                this.baseBackoffMs * 2 ** (state.consecutiveErrors - 1),
+              );
+              const reason = scrubSecrets(
+                err instanceof Error ? `Invalid JSON response: ${err.message}` : 'Invalid JSON response',
+                secrets,
+              );
+              fallbackCount += 1;
+              this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id, res.status);
+              break;
+            } finally {
+              combined.cleanup();
+            }
+
+            state.consecutiveErrors = 0;
+            state.cooldownUntil = 0;
+            state.lastError = undefined;
+            state.lastStatus = undefined;
+            this.activeProviderId = state.config.id;
+
+            if (req.checkpoint) {
+              req.checkpoint.tokensUsed = {
+                prompt: req.checkpoint.tokensUsed.prompt + parsed.usage.prompt,
+                completion: req.checkpoint.tokensUsed.completion + parsed.usage.completion,
+                total: req.checkpoint.tokensUsed.total + parsed.usage.total,
+              };
+              req.checkpoint.activeProviderId = state.config.id;
+              req.checkpoint.updatedAt = new Date(this.nowImpl()).toISOString();
+              if (req.checkpoint.status === 'paused') {
+                req.checkpoint.status = 'running';
+              }
+              await saveCheckpoint(req.checkpoint, req.vaultDir);
+            }
+
+            this.emit({
+              type: 'success',
+              providerId: state.config.id,
+              model: state.config.model,
+              tokensUsed: parsed.usage,
+            });
+
+            return {
+              content: parsed.content,
+              ...(parsed.thinking ? { thinking: parsed.thinking } : {}),
+              ...(parsed.toolCalls !== undefined ? { toolCalls: parsed.toolCalls } : {}),
+              providerId: state.config.id,
+              model: state.config.model,
+              usage: parsed.usage,
+              fallbackCount,
+              raw,
+            };
+          }
+
+          let rawError = '';
+          try {
+            rawError = await res.text().catch(() => '');
+          } finally {
+            combined.cleanup();
+          }
+          if (req.signal?.aborted) throw makeAbortError(req.signal);
+          const scrubbedError = scrubSecrets(rawError, secrets).trim().slice(0, 300);
+          const status = res.status;
+          const reason = scrubbedError ? `HTTP ${status}: ${scrubbedError}` : `HTTP ${status}`;
+
+          if (
+            status === 400 &&
+            req.effort !== undefined &&
+            !disableEffort &&
+            isEffortUnsupported(built.protocol, scrubbedError)
+          ) {
+            disableEffort = true;
             continue;
           }
 
-          const { content, toolCalls, usage } = parseProviderResponse(
-            built.protocol,
-            json,
-            scrubbedMessages,
-          );
-
-          state.consecutiveErrors = 0;
-          state.cooldownUntil = 0;
-          state.lastError = undefined;
-          state.lastStatus = undefined;
-          this.activeProviderId = state.config.id;
-
-          if (req.checkpoint) {
-            req.checkpoint.tokensUsed = {
-              prompt: req.checkpoint.tokensUsed.prompt + usage.prompt,
-              completion: req.checkpoint.tokensUsed.completion + usage.completion,
-              total: req.checkpoint.tokensUsed.total + usage.total,
-            };
-            req.checkpoint.activeProviderId = state.config.id;
-            req.checkpoint.updatedAt = new Date(this.nowImpl()).toISOString();
-            if (req.checkpoint.status === 'paused') {
-              req.checkpoint.status = 'running';
-            }
-            await saveCheckpoint(req.checkpoint, req.vaultDir);
+          if (
+            !disableStream &&
+            STREAM_FALLBACK_STATUSES.has(status) &&
+            /stream/i.test(scrubbedError)
+          ) {
+            disableStream = true;
+            continue;
           }
 
-          this.emit({
-            type: 'success',
-            providerId: state.config.id,
-            model: state.config.model,
-            tokensUsed: usage,
-          });
+          if (RETRYABLE_STATUSES.has(status)) {
+            state.consecutiveErrors += 1;
+            const headerWait = parseRetryAfterMs(res.headers.get('retry-after'), this.nowImpl());
+            const retryAfterMs =
+              headerWait ??
+              Math.min(
+                this.maxBackoffMs,
+                this.baseBackoffMs * 2 ** (state.consecutiveErrors - 1),
+              );
+            fallbackCount += 1;
+            this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id, status);
+            break;
+          }
 
-          return {
-            content,
-            ...(toolCalls !== undefined ? { toolCalls } : {}),
-            providerId: state.config.id,
-            model: state.config.model,
-            usage,
-            fallbackCount,
-            raw: json,
-          };
-        }
-
-        const rawError = await res.text().catch(() => '');
-        const scrubbedError = scrubSecrets(rawError, secrets).trim().slice(0, 300);
-        const status = res.status;
-        const reason = scrubbedError ? `HTTP ${status}: ${scrubbedError}` : `HTTP ${status}`;
-
-        if (RETRYABLE_STATUSES.has(status)) {
-          state.consecutiveErrors += 1;
-          const headerWait = parseRetryAfterMs(res.headers.get('retry-after'), this.nowImpl());
-          const retryAfterMs =
-            headerWait ??
-            Math.min(
-              this.maxBackoffMs,
-              this.baseBackoffMs * 2 ** (state.consecutiveErrors - 1),
+          if (AUTH_OR_MODEL_STATUSES.has(status)) {
+            state.consecutiveErrors += 1;
+            fallbackCount += 1;
+            this.recordFailure(
+              state,
+              this.maxCooldownWaitMs,
+              reason,
+              nextProvider?.config.id,
+              status,
             );
-          fallbackCount += 1;
-          this.recordFailure(state, retryAfterMs, reason, nextProvider?.config.id, status);
-          continue;
-        }
+            break;
+          }
 
-        if (AUTH_OR_MODEL_STATUSES.has(status)) {
-          state.consecutiveErrors += 1;
-          fallbackCount += 1;
-          this.recordFailure(
-            state,
-            this.maxCooldownWaitMs,
-            reason,
-            nextProvider?.config.id,
-            status,
+          throw new Error(
+            scrubbedError
+              ? `Request rejected (HTTP ${status}): ${scrubbedError}`
+              : `Request rejected (HTTP ${status})`,
           );
-          continue;
         }
-
-        throw new Error(
-          scrubbedError
-            ? `Request rejected (HTTP ${status}): ${scrubbedError}`
-            : `Request rejected (HTTP ${status})`,
-        );
       }
     }
   }

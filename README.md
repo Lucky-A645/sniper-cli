@@ -47,21 +47,25 @@ Release tarballs ship pre-compiled `dist/src/*` with zero install-time scripts a
 
 *(Git is only needed if you are contributing from source.)*
 
-## What's New in v0.2.1
+## What's New in v0.3.0
 
-- **Hero Avatar Workspace & No Setup Wall:** Launches straight into the compact side-by-side crosshair emblem + `sniper-cli v0.2.1` header with a framed bottom `❯ ` chat box and minimal footer (`mode · tokens · /connect · /help`), responsive down to 42-col Termux screens.
-- **`/connect` A–Z Provider Picker:** One shared searchable picker listing all 16 presets A–Z plus **Custom Provider** (reused by `--setup` and `/providers add`).
-- **Termux / npm 12 `EALLOWREMOTE` Fix:** `install.sh` and `install.ps1` now download `sniper-cli.tgz` into a portable temp dir (cleaned automatically on exit) before running `npm install -g`.
+- **Pure OLED Monochrome Palette & `/theme`:** High-contrast true-black OLED default look with instant theme switching via `/theme` (plus full `NO_COLOR`/pipe safety).
+- **Animated Pixel Mascot (`SNIPER-BUDDY`):** Compact animated terminal buddy reacting alongside live status and spinner frames on interactive TTYs.
+- **Live `/` & `@` Autocomplete Popups:** As-you-type inline suggestions for slash commands and project file mentions (`@path`).
+- **Real SSE Token & Reasoning Streaming:** Streams live assistant output and reasoning deltas across OpenAI, Anthropic, and Gemini native wire protocols with automatic failover.
+- **`/effort` & Parallel Read-Only Tools:** Dial reasoning effort via `/effort`, and execute independent read-only tool calls (`read`, `glob`, `grep`, `web_fetch`, `subagent`) concurrently.
+- **SSRF-Safe `web_fetch` & Scoped Read-Only `subagent`:** Built-in web fetching that blocks private/loopback/link-local targets, plus isolated read-only subagent exploration that keeps your main context lean.
+- **New Pro Slash Commands:** `/model`, `/effort`, `/theme`, `/diff`, `/init`, `/doctor`, and multi-session `/resume`.
 
 ## Key Features
 
-- **Universal Multi-Protocol BYOK Adapter:** Connect 16 built-in presets or any custom endpoint speaking **OpenAI**, **Anthropic**, or **Gemini** native wire protocols (`x-goog-api-key` header only, never `?key=`) with live model discovery.
+- **Universal Multi-Protocol BYOK Adapter:** Connect 16 built-in presets or any custom endpoint speaking **OpenAI**, **Anthropic**, or **Gemini** native wire protocols (`x-goog-api-key` header only, never `?key=`) with live model discovery and real SSE token + reasoning streaming.
 - **Immortal Rate-Limit Shield:** Priority fallback chain across multiple providers/keys on `429`, `5xx`, and network drops; honors `Retry-After` headers + exponential backoff; calm auto-resuming cooldown countdown; fails fast on permanent `401`/`403`/`404` errors across all providers.
 - **Security Vault & Outbound Scrubber:** API keys and MCP credentials stay strictly in `~/.sniper-cli/config.json` (`0700` dir / `0600` files) — never inside your project. Outbound requests, tool args, errors, and logs scrub API keys, Bearer tokens, PEM blocks, URL credentials, and `.env` secrets to `[REDACTED]`. Real TTY key input is `*`-masked.
-- **Sniper File Engine & Time-Machine `/undo`:** Outline/range reads (`smartRead`), fast `glob`/`grep` repo discovery, Error Chhalni smart log trimming, strict patch-only edits (full writes allowed only for brand-new files), ANSI red/green diffs, symlink-safe path checks, and shadow backups in `.sniper-undo/`.
-- **Command Firewall:** Intercepts shell executions and MCP calls. Hard-blocks destructive commands (`rm -rf /`, system writes, piped remote scripts, `.env`/vault exfiltration) and requires explicit `[Allow / Deny]` confirmation for risky operations. Kills full process trees on timeout.
+- **Sniper File Engine, Parallel Tools & Time-Machine `/undo`:** Outline/range reads (`smartRead`), fast `glob`/`grep` repo discovery, concurrent read-only tool execution, Error Chhalni smart log trimming, strict patch-only edits (full writes allowed only for brand-new files), ANSI red/green diffs (`/diff`), symlink-safe path checks, and shadow backups in `.sniper-undo/`.
+- **Command Firewall & SSRF-Safe Web/Subagent Tools:** Intercepts shell executions and MCP calls — hard-blocks destructive commands (`rm -rf /`, system writes, piped remote scripts, `.env`/vault exfiltration) and requires explicit `[Allow / Deny]` confirmation for risky operations. Built-in `web_fetch` blocks private/loopback/metadata IPs, and read-only `subagent` delegates exploration cleanly.
 - **Zero-Bloat Media Tool Radar:** Auto-detects locally installed `ffmpeg`, `ffprobe`, `hyperframes`, `edge-tts`, and `piper` (no bundled binaries or paid APIs), applies natural voiceover EQ/compression/loudness normalization, enforces draft-first previews, and verifies outputs via `ffprobe`.
-- **Smart Token Diet & Checkpoints:** Saves per-project checkpoints under `~/.sniper-cli/checkpoints/` after every step for `/resume`, and compresses stale turns automatically (or manually via `/compact`).
+- **Smart Token Diet & Multi-Session Checkpoints:** Saves per-project checkpoints under `~/.sniper-cli/checkpoints/` for multi-session `/resume`, and compresses stale turns automatically (or manually via `/compact`).
 - **Free-Model Resilience:** Uses native `tool_calls` first and automatically downgrades to a strict JSON-block fallback parser if a provider rejects `tools` schemas.
 - **Zero-Dep MCP Connectors:** Built-in JSON-RPC 2.0 client supporting both local `stdio` servers (`shell: false`) and remote Streamable `http`/SSE connectors.
 
@@ -80,7 +84,7 @@ Switch anytime with `--mode <mode>` or `/mode <mode>`:
 
 ```text
 sniper --help, -h                         Show help
-sniper --version, -v                      Show version (0.2.1)
+sniper --version, -v                      Show version (0.3.0)
 sniper --setup                            Run interactive provider setup
 sniper --non-interactive                  Print status bar & exit (useful for checks)
 sniper --mode <fast|loop|orchestrator|auto>
@@ -99,14 +103,20 @@ npm test 2>&1 | sniper -p "fix the failing test"
 | Command | Action |
 | :--- | :--- |
 | `/connect` | Open the A–Z searchable provider picker (or Custom Provider) with `*`-masked key entry. |
+| `/model [name]` | Show or switch the active provider model quickly. |
+| `/effort [level]` | Show or adjust reasoning effort level. |
+| `/theme [name]` | Switch the terminal UI theme (default: Pure OLED Monochrome). |
 | `/mode [fast\|loop\|orchestrator\|auto]` | Show or change the active mode (persisted in vault). |
-| `/plan <task>` | Read-only inspection (`read`, `glob`, `grep`, trusted MCP only; hard-blocks writes/runs). Prompts to approve before executing. |
+| `/plan <task>` | Read-only inspection (`read`, `glob`, `grep`, `web_fetch`, `subagent`, trusted MCP only; hard-blocks writes/runs). Prompts to approve before executing. |
+| `/diff` | Inspect recent pending/applied file diffs cleanly. |
+| `/init` | Generate starter project context (`SNIPER.md`). |
+| `/doctor` | Run local environment, vault, provider, and tool health diagnostics. |
 | `/compact` | Compress older session turns immediately (and update checkpoint if present). |
 | `/clear` | Reset session history and clear the saved checkpoint for this project. |
 | `/undo` | Restore the previous shadow snapshot from `.sniper-undo/`. |
 | `/providers [add \| remove <id>]` | List configured providers (keys masked), add a provider (`/connect`), or remove one. |
 | `/mcp [list \| add \| remove \| test] [name]` | Manage local `stdio` and remote `http` MCP connectors (header/env values never printed). |
-| `/resume` | Resume the saved checkpoint for the current project. |
+| `/resume` | List and resume saved multi-session checkpoints for the current project. |
 | `/<custom> [args]` | Run a reusable Markdown prompt template from `.sniper/commands/<custom>.md`. |
 | `/help` | Show CLI flags and available slash commands. |
 | `/exit`, `/quit` | Exit cleanly and shut down spawned MCP child processes. |
