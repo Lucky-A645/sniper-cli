@@ -47,17 +47,19 @@ const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
 const DIM = '\x1b[2m';
 const DIM_ITALIC = '\x1b[2;3m';
-const INVERT = '\x1b[7m';
+const ACTIVE_ROW = '\x1b[48;5;236m\x1b[1;97m';
 const WHITE_BOLD = '\x1b[1;97m';
 const SILVER = '\x1b[37m';
 const SILVER_BOLD = '\x1b[1;37m';
 const GREY = '\x1b[90m';
+const HAIRLINE = '\x1b[38;5;240m';
 const GREEN = '\x1b[32m';
 const RED = '\x1b[31m';
 const AMBER = '\x1b[33m';
 const AMBER_BOLD = '\x1b[1;33m';
-const CRIMSON_CORAL = '\x1b[38;5;203m';
-const WARM_AMBER = '\x1b[38;5;214m';
+const TERRACOTTA = '\x1b[38;5;173m';
+const OLED_SILVER = '\x1b[38;5;252m';
+const WARM_GOLD = '\x1b[38;5;179m';
 
 const TOOL_META: Record<ToolEventKind, { glyph: string; label: string; tone: BoxTone }> = {
   read: { glyph: '●', label: 'Read', tone: 'default' },
@@ -75,9 +77,9 @@ const TOOL_META: Record<ToolEventKind, { glyph: string; label: string; tone: Box
 };
 
 const MASCOT_EYES: Record<'open' | 'blink' | 'happy', string> = {
-  open: '● ●',
-  blink: '─ ─',
-  happy: '^ ^',
+  open: ' ▄ ▄ ',
+  blink: ' ─── ',
+  happy: ' ▀ ▀ ',
 };
 
 interface Palette {
@@ -87,7 +89,6 @@ interface Palette {
   muted: string;
   accent: string;
   mascot: string;
-  eyes: string;
   ok: string;
   warn: string;
   error: string;
@@ -100,15 +101,14 @@ function getPalette(theme: UiTheme = 'sniper'): Palette {
     return {
       brand: WHITE_BOLD,
       body: SILVER,
-      border: GREY,
+      border: HAIRLINE,
       muted: GREY,
-      accent: WHITE_BOLD,
-      mascot: WHITE_BOLD,
-      eyes: SILVER,
+      accent: OLED_SILVER,
+      mascot: OLED_SILVER,
       ok: GREEN,
       warn: AMBER,
       error: RED,
-      active: INVERT,
+      active: ACTIVE_ROW,
       minimal: false,
     };
   }
@@ -118,13 +118,12 @@ function getPalette(theme: UiTheme = 'sniper'): Palette {
       body: SILVER,
       border: AMBER,
       muted: GREY,
-      accent: AMBER_BOLD,
-      mascot: AMBER_BOLD,
-      eyes: AMBER,
+      accent: WARM_GOLD,
+      mascot: WARM_GOLD,
       ok: GREEN,
-      warn: AMBER,
+      warn: WARM_GOLD,
       error: RED,
-      active: INVERT,
+      active: ACTIVE_ROW,
       minimal: false,
     };
   }
@@ -136,7 +135,6 @@ function getPalette(theme: UiTheme = 'sniper'): Palette {
       muted: '',
       accent: '',
       mascot: '',
-      eyes: '',
       ok: '',
       warn: '',
       error: '',
@@ -147,15 +145,14 @@ function getPalette(theme: UiTheme = 'sniper'): Palette {
   return {
     brand: WHITE_BOLD,
     body: SILVER,
-    border: GREY,
+    border: HAIRLINE,
     muted: GREY,
-    accent: CRIMSON_CORAL,
-    mascot: CRIMSON_CORAL,
-    eyes: WARM_AMBER,
+    accent: TERRACOTTA,
+    mascot: TERRACOTTA,
     ok: GREEN,
-    warn: WARM_AMBER,
+    warn: WARM_GOLD,
     error: RED,
-    active: INVERT,
+    active: ACTIVE_ROW,
     minimal: false,
   };
 }
@@ -323,7 +320,7 @@ export function renderBox(
     ? (() => {
         const clean = truncateVisible(title.trim(), Math.max(1, width - 6));
         const fill = Math.max(1, width - 5 - visibleLen(clean));
-        return `${b('╭─')} ${paint(clean, `${BOLD}${bc === GREY ? WHITE_BOLD : bc}`, color)} ${b(`${'─'.repeat(fill)}╮`)}`;
+        return `${b('╭─')} ${paint(clean, `${BOLD}${bc === GREY || bc === HAIRLINE ? WHITE_BOLD : bc}`, color)} ${b(`${'─'.repeat(fill)}╮`)}`;
       })()
     : b(`╭${'─'.repeat(width - 2)}╮`);
 
@@ -360,22 +357,20 @@ export function renderHeroLines(info: WelcomeInfo): string[] {
   const protoTag = info.protocol && info.protocol !== 'openai' ? ` [${info.protocol}]` : '';
   const line2Raw = modelText
     ? `${modelText}${protoTag}${effortTag}`
-    : 'Not connected · type /connect';
+    : 'Not connected · /connect';
   const branchTag = info.branch ? ` (${info.branch})` : '';
-  const hasMcp = info.mcpCount !== undefined && info.mcpCount > 0;
+  const mcpTag = info.mcpCount !== undefined && info.mcpCount > 0 ? ` · ${info.mcpCount} MCP` : '';
 
   if (pal.minimal) {
-    const line3Raw = hasMcp ? `API Mode · MCP: ${info.mcpCount}` : 'API Mode';
-    const cwdShort = shortenCwd(info.cwd, Math.max(8, width - visibleLen(branchTag)));
+    const cwdShort = shortenCwd(info.cwd, Math.max(8, width - 2 - visibleLen(branchTag) - visibleLen(mcpTag)));
     return [
-      truncateVisible(`sniper-cli v${info.version}`, width),
-      truncateVisible(line2Raw, width),
-      truncateVisible(line3Raw, width),
-      truncateVisible(`${cwdShort}${branchTag}`, width),
+      truncateVisible(`  sniper-cli v${info.version}`, width),
+      truncateVisible(`  ${line2Raw}`, width),
+      truncateVisible(`  ${cwdShort}${branchTag}${mcpTag}`, width),
     ];
   }
 
-  const rightWidth = Math.max(10, width - 9);
+  const rightWidth = Math.max(10, width - 11);
   const line1 = truncateVisible(
     `${paint('sniper-cli', pal.brand, color)} ${paint(`v${info.version}`, pal.muted, color)}`,
     rightWidth,
@@ -383,29 +378,25 @@ export function renderHeroLines(info: WelcomeInfo): string[] {
   const line2 = truncateVisible(
     modelText
       ? `${paint(modelText, pal.body, color)}${paint(`${protoTag}${effortTag}`, pal.muted, color)}`
-      : paint('Not connected · type /connect', pal.muted, color),
+      : paint('Not connected · /connect', pal.muted, color),
     rightWidth,
   );
-  const modeMeta = hasMcp ? `API Mode · ${info.mcpCount} MCP` : 'API Mode';
-  const line3 = truncateVisible(paint(modeMeta, pal.muted, color), rightWidth);
-  const cwdShort = shortenCwd(info.cwd, Math.max(8, rightWidth - visibleLen(branchTag)));
-  const line4 = truncateVisible(
-    `${paint(cwdShort, pal.muted, color)}${paint(branchTag, pal.body, color)}`,
+  const cwdShort = shortenCwd(info.cwd, Math.max(8, rightWidth - visibleLen(branchTag) - visibleLen(mcpTag)));
+  const line3 = truncateVisible(
+    `${paint(cwdShort, pal.muted, color)}${paint(branchTag, pal.body, color)}${paint(mcpTag, pal.muted, color)}`,
     rightWidth,
   );
 
-  const mascot = [
+  const mark = [
     paint(' ▄▀▀▀▄ ', pal.mascot, color),
-    `${paint('█ ', pal.mascot, color)}${paint(eyes, pal.eyes, color)}${paint(' █', pal.mascot, color)}`,
-    paint('▀█▄▄▄█▀', pal.mascot, color),
-    paint('  ▀ ▀  ', pal.mascot, color),
+    paint(`█${eyes}█`, pal.mascot, color),
+    paint(' ▀▀▀▀▀ ', pal.mascot, color),
   ];
 
   return [
-    truncateVisible(`${mascot[0] ?? ''}  ${line1}`, width),
-    truncateVisible(`${mascot[1] ?? ''}  ${line2}`, width),
-    truncateVisible(`${mascot[2] ?? ''}  ${line3}`, width),
-    truncateVisible(`${mascot[3] ?? ''}  ${line4}`, width),
+    truncateVisible(`  ${mark[0]}  ${line1}`, width),
+    truncateVisible(`  ${mark[1]}  ${line2}`, width),
+    truncateVisible(`  ${mark[2]}  ${line3}`, width),
   ];
 }
 
@@ -492,20 +483,22 @@ export function formatDockHintLine(info: {
   const topRaw = info.connected
     ? `• ${info.effort ?? 'medium'} · /effort`
     : '• offline · /connect';
-  const topPill = paint(truncateVisible(topRaw, width), pal.muted, color);
+  const topPadded = width > 2 ? `${truncateVisible(topRaw, width - 2)}  ` : truncateVisible(topRaw, width);
+  const topPill = paint(topPadded, pal.muted, color);
 
-  const modeLeadRaw = `⏸ ${info.mode} mode on (shift+tab to cycle)`;
+  const leadGutter = width > 2 ? '  ' : '';
+  const modeLeadRaw = `${leadGutter}|| ${info.mode} mode (shift+tab)`;
   const helpTailRaw = ' · /help';
   let modeColor = pal.muted;
   if (color) {
     if (theme === 'sniper') {
-      if (info.mode === 'plan') modeColor = WARM_AMBER;
-      else if (info.mode === 'orchestrator') modeColor = CRIMSON_CORAL;
+      if (info.mode === 'plan') modeColor = WARM_GOLD;
+      else if (info.mode === 'orchestrator') modeColor = TERRACOTTA;
       else modeColor = GREY;
     } else if (theme === 'oled') {
       modeColor = info.mode === 'plan' || info.mode === 'orchestrator' ? SILVER_BOLD : GREY;
     } else if (theme === 'amber') {
-      modeColor = info.mode === 'plan' || info.mode === 'orchestrator' ? AMBER : GREY;
+      modeColor = info.mode === 'plan' || info.mode === 'orchestrator' ? WARM_GOLD : GREY;
     }
   }
 
@@ -530,7 +523,7 @@ export function renderThinkingLine(
   const theme = opts?.theme ?? 'sniper';
   const color = supportsColor(opts?.color) && theme !== 'minimal';
   const clean = text.replace(/\s+/g, ' ').trim();
-  const body = truncateVisible(`💭 ${clean}`, Math.max(1, width - 1));
+  const body = truncateVisible(`... ${clean}`, Math.max(1, width - 1));
   return color ? `${DIM_ITALIC}${body}${RESET}` : body;
 }
 
@@ -562,7 +555,7 @@ export function renderPromptDivider(width?: number, color?: boolean, theme: UiTh
 
 export function renderPromptPrefix(color?: boolean, theme: UiTheme = 'sniper'): string {
   const pal = getPalette(theme);
-  return paint('❯ ', pal.accent, supportsColor(color) && !pal.minimal);
+  return paint('  ❯ ', pal.accent, supportsColor(color) && !pal.minimal);
 }
 
 export function renderFooterBar(info: {
@@ -649,15 +642,23 @@ export function formatMenuLines<T>(
   prompt: string,
   options: SelectOption<T>[],
   state: { cursor: number; query?: string; pageSize?: number; scrollOffset?: number },
-  opts?: { color?: boolean; width?: number; numbered?: boolean; theme?: UiTheme },
+  opts?: { color?: boolean; width?: number; numbered?: boolean; theme?: UiTheme; omitTitle?: boolean },
 ): string[] {
-  const width = getTermWidth(opts?.width);
+  const width = opts?.width !== undefined ? Math.max(16, Math.floor(opts.width)) : getTermWidth();
   const pal = getPalette(opts?.theme ?? 'sniper');
   const color = supportsColor(opts?.color) && !pal.minimal;
   const pageSize = Math.max(1, state.pageSize ?? 10);
-  const lines = [truncateVisible(paint(prompt, pal.brand, color), width)];
-  if (state.query !== undefined) lines.push(truncateVisible(`${paint('Filter:', pal.muted, color)} ${state.query}`, width));
+  const lines: string[] = opts?.omitTitle ? [] : [truncateVisible(paint(prompt, pal.brand, color), width)];
+  if (state.query !== undefined) {
+    const q = state.query.length > 0 ? state.query : paint('Type to filter...', `${DIM}${pal.muted}`, color);
+    lines.push(truncateVisible(`${paint('Search:', pal.muted, color)} ${q}`, width));
+  }
   if (options.length === 0) return [...lines, paint('  (no matches)', pal.muted, color)];
+
+  const maxHint = options.reduce((m, o) => Math.max(m, o.hint ? visibleLen(o.hint) : 0), 0);
+  const maxLabel = options.reduce((m, o) => Math.max(m, visibleLen(o.label)), 0);
+  const hintWidth = maxHint > 0 ? Math.min(maxHint, Math.floor(width * 0.35)) : 0;
+  const labelCol = Math.min(maxLabel, Math.max(8, width - 2 - (hintWidth > 0 ? hintWidth + 2 : 0)));
 
   const start = Math.max(0, Math.min(state.scrollOffset ?? 0, Math.max(0, options.length - pageSize)));
   const slice = options.slice(start, start + pageSize);
@@ -670,13 +671,26 @@ export function formatMenuLines<T>(
       lastGroup = opt.group;
     }
     const active = idx === state.cursor;
+    const truncHint = opt.hint && hintWidth > 0 ? truncateVisible(opt.hint, hintWidth) : '';
     if (opts?.numbered) {
-      lines.push(truncateVisible(`${idx + 1}) ${opt.label}${opt.hint ? `  ${paint(opt.hint, pal.muted, color)}` : ''}`, width));
-    } else if (active) {
-      const raw = truncateVisible(`▸ ${opt.label}${opt.hint ? `  ${opt.hint}` : ''}`, width);
-      lines.push(paint(`${raw}${' '.repeat(Math.max(0, width - visibleLen(raw)))}`, pal.active, color));
+      const numPrefix = `${idx + 1}) `;
+      const nCol = Math.min(labelCol, Math.max(8, width - visibleLen(numPrefix) - (hintWidth > 0 ? hintWidth + 2 : 0)));
+      const nLabel = truncateVisible(opt.label, nCol);
+      const nPad = truncHint ? `${nLabel}${' '.repeat(Math.max(0, nCol - visibleLen(nLabel)))}` : nLabel;
+      lines.push(truncateVisible(`${numPrefix}${nPad}${truncHint ? `  ${paint(truncHint, pal.muted, color)}` : ''}`, width));
     } else {
-      lines.push(truncateVisible(`  ${paint(opt.label, pal.body, color)}${opt.hint ? `  ${paint(opt.hint, pal.muted, color)}` : ''}`, width));
+      const truncLabel = truncateVisible(opt.label, labelCol);
+      const paddedLabel = truncHint
+        ? `${truncLabel}${' '.repeat(Math.max(0, labelCol - visibleLen(truncLabel)))}`
+        : truncLabel;
+      if (active) {
+        const body = truncHint ? `${paddedLabel}  ${truncHint}` : truncLabel;
+        const raw = truncateVisible(`▸ ${body}`, width);
+        lines.push(paint(`${raw}${' '.repeat(Math.max(0, width - visibleLen(raw)))}`, pal.active, color));
+      } else {
+        const hintPart = truncHint ? `  ${paint(truncHint, pal.muted, color)}` : '';
+        lines.push(truncateVisible(`  ${paint(paddedLabel, pal.body, color)}${hintPart}`, width));
+      }
     }
   }
   if (options.length > pageSize) lines.push(paint(`  (${start + 1}-${start + slice.length} of ${options.length})`, pal.muted, color));

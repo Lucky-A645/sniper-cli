@@ -57,7 +57,7 @@ export interface SessionInputStream {
 const SYNC_START = '\x1b[?2026h';
 const SYNC_END = '\x1b[?2026l';
 const RESET = '\x1b[0m';
-const INVERT = '\x1b[7m';
+const ACTIVE_ROW = '\x1b[48;5;236m\x1b[1;97m';
 const GREY = '\x1b[90m';
 const SILVER = '\x1b[37m';
 const DOUBLE_CTRL_C_MS = 1500;
@@ -135,7 +135,7 @@ export function renderPopupLines(
     const descText = item.description && descRoom >= 4 ? `  ${truncateVisible(item.description, descRoom)}` : '';
     const plain = truncateVisible(`${prefix}${label}${pad}${descText}`, width);
     if (!color) return plain;
-    if (active) return `${INVERT}${plain}${' '.repeat(Math.max(0, width - visibleLen(plain)))}${RESET}`;
+    if (active) return `${ACTIVE_ROW}${plain}${' '.repeat(Math.max(0, width - visibleLen(plain)))}${RESET}`;
     return descText ? `${SILVER}${prefix}${label}${pad}${RESET}${GREY}${descText}${RESET}` : `${SILVER}${plain}${RESET}`;
   });
 }
@@ -536,7 +536,7 @@ export class SessionInput {
     theme?: UiTheme;
   }): Promise<T | null> {
     if (opts.options.length === 0 || this.disposed || this.eof || !this.start()) return Promise.resolve(null);
-    const width = getTermWidth(opts.width);
+    const innerWidth = Math.max(20, (opts.width ?? getTermWidth()) - 4);
     const theme = opts.theme ?? 'sniper';
     const color = supportsColor(opts.color) && theme !== 'minimal';
     const searchable = Boolean(opts.searchable);
@@ -553,9 +553,7 @@ export class SessionInput {
       if (cursor >= scrollOffset + pageSize) scrollOffset = cursor - pageSize + 1;
       const lines = formatMenuLines(opts.title, filtered, {
         cursor, query: searchable ? query : undefined, pageSize, scrollOffset,
-      }, { color, width, theme });
-      const hint = searchable ? '↑/↓ move · type filter · Enter ok · Esc cancel' : '↑/↓ j/k move · Enter ok · Esc cancel';
-      lines.push(truncateVisible(color ? `${GREY}${hint}${RESET}` : hint, width));
+      }, { color, width: innerWidth, theme, omitTitle: true });
       opts.onRender(opts.title, lines);
     };
     return new Promise<T | null>((resolve) => {
@@ -619,8 +617,8 @@ export class SessionInput {
     const emitRender = (): void => {
       if (settled) return;
       const lines = (opts.detailLines ?? []).map((l) => truncateVisible(l, width));
-      const yes = color ? (allow ? `${INVERT}[ Allow ]${RESET}` : `${GREY}[ Allow ]${RESET}`) : (allow ? '▸[ Allow ]' : ' [ Allow ]');
-      const no = color ? (!allow ? `${INVERT}[ Deny ]${RESET}` : `${GREY}[ Deny ]${RESET}`) : (!allow ? '▸[ Deny ]' : ' [ Deny ]');
+      const yes = color ? (allow ? `${ACTIVE_ROW}[ Allow ]${RESET}` : `${GREY}[ Allow ]${RESET}`) : (allow ? '▸[ Allow ]' : ' [ Allow ]');
+      const no = color ? (!allow ? `${ACTIVE_ROW}[ Deny ]${RESET}` : `${GREY}[ Deny ]${RESET}`) : (!allow ? '▸[ Deny ]' : ' [ Deny ]');
       const hint = '←/→ Tab toggle · y allow · n deny · Enter confirm';
       lines.push(truncateVisible(`${yes}  ${no}`, width));
       lines.push(truncateVisible(color ? `${GREY}${hint}${RESET}` : hint, width));

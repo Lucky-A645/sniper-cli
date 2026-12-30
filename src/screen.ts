@@ -22,8 +22,9 @@ export const SYNC_END = '\x1b[?2026l';
 
 const RESET = '\x1b[0m';
 const GREY = '\x1b[90m';
-const OVERLAY_TITLE_DEFAULT = '\x1b[1;4;97m';
-const OVERLAY_TITLE_AMBER = '\x1b[1;4;33m';
+const HAIRLINE = '\x1b[38;5;240m';
+const OVERLAY_TITLE_DEFAULT = '\x1b[1;97m';
+const OVERLAY_TITLE_AMBER = '\x1b[1;33m';
 const MAX_TRANSCRIPT_LINES = 4000;
 const ACTIVITY_TICK_MS = 100;
 
@@ -138,7 +139,7 @@ export function computeGeometry(cols: number, rows: number, popupCount = 0): Fra
 }
 
 function findActiveLineIndex(lines: string[]): number {
-  return lines.findIndex((line) => line.includes('\x1b[7m') || /^\s*▸/.test(stripAnsi(line)));
+  return lines.findIndex((line) => line.includes('\x1b[48;5;236m') || /^\s*▸/.test(stripAnsi(line)));
 }
 
 function sliceWindowAroundActive(lines: string[], maxRows: number, fallback: 'top' | 'bottom'): string[] {
@@ -163,6 +164,7 @@ function formatInputRow(
   cols: number,
   useColor: boolean,
   theme: UiTheme,
+  overlayFocused: boolean,
 ): { line: string; cursorCol: number } {
   const rawPrefix = dock.promptPrefix ?? renderPromptPrefix(useColor, theme);
   const prefix = visibleLen(rawPrefix) >= cols
@@ -171,13 +173,21 @@ function formatInputRow(
   const prefixLen = visibleLen(prefix);
   const avail = Math.max(1, cols - prefixLen);
 
-  if (dock.input === '' && !dock.secretMask && !dock.promptPrefix && dock.placeholder) {
-    const ghost = truncateVisible(dock.placeholder, avail);
-    const renderedGhost = useColor ? `${GREY}${ghost}${RESET}` : ghost;
-    return {
-      line: `${prefix}${renderedGhost}`,
-      cursorCol: Math.max(1, Math.min(cols, prefixLen + 1)),
-    };
+  if (dock.input === '' && !dock.secretMask && !dock.promptPrefix) {
+    if (overlayFocused) {
+      return {
+        line: useColor ? `${GREY}${stripAnsi(prefix)}${RESET}` : prefix,
+        cursorCol: Math.max(1, Math.min(cols, prefixLen + 1)),
+      };
+    }
+    if (dock.placeholder) {
+      const ghost = truncateVisible(dock.placeholder, avail);
+      const renderedGhost = useColor ? `${GREY}${ghost}${RESET}` : ghost;
+      return {
+        line: `${prefix}${renderedGhost}`,
+        cursorCol: Math.max(1, Math.min(cols, prefixLen + 1)),
+      };
+    }
   }
 
   const normalized = dock.secretMask
@@ -216,6 +226,7 @@ export function composeFrame(opts: ComposeFrameOptions): ComposedFrame {
   } = geometry;
 
   const useColor = supportsColor(opts.color) && opts.theme !== 'minimal';
+  const overlayFocused = Boolean(opts.dock.overlayLines && !opts.dock.promptPrefix && !opts.dock.secretMask);
   const rendered: string[] = new Array<string>(rows).fill('');
   const setRow = (row1Based: number, content: string): void => {
     if (row1Based < 1 || row1Based > rows) return;
@@ -228,24 +239,46 @@ export function composeFrame(opts: ComposeFrameOptions): ComposedFrame {
     color: useColor,
     theme: opts.theme,
   });
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     setRow(i + 1, heroLines[i] ?? '');
   }
+  setRow(4, '');
   setRow(5, '');
 
   let maxScroll = 0;
 
   if (opts.dock.overlayLines !== undefined && bodyHeight > 0) {
+    const border = (s: string): string => (useColor ? `${HAIRLINE}${s}${RESET}` : s);
     const titleRaw = opts.dock.overlayTitle?.trim() ?? '';
-    const titleRows = titleRaw && bodyHeight >= 2
-      ? [styleOverlayTitle(truncateVisible(titleRaw, cols), opts.theme, useColor)]
-      : [];
-    const wrappedBody = opts.dock.overlayLines.flatMap((line) => wrapVisible(line, cols));
-    const contentCap = Math.max(0, bodyHeight - titleRows.length);
-    const visibleBody = sliceWindowAroundActive(wrappedBody, contentCap, 'bottom');
-    const combined = [...titleRows, ...visibleBody];
-    for (let i = 0; i < combined.length && i < bodyHeight; i++) {
-      setRow(bodyStart + i, combined[i] ?? '');
+    const topBorder = titleRaw
+      ? (() => {
+          const clean = truncateVisible(titleRaw, Math.max(1, cols - 6));
+          const fill = Math.max(1, cols - 5 - visibleLen(clean));
+          return `${border('╭─')} ${styleOverlayTitle(clean, opts.theme, useColor)} ${border(`${'─'.repeat(fill)}╮`)}`;
+        })()
+      : border(`╭${'─'.repeat(Math.max(0, cols - 2))}╮`);
+    setRow(bodyStart, topBorder);
+
+    if (bodyHeight >= 2) {
+      const innerWidth = Math.max(1, cols - 4);
+      const innerHeight = Math.max(0, bodyHeight - 2);
+      const wrappedBody = opts.dock.overlayLines.flatMap((line) => wrapVisible(line, innerWidth));
+      let visibleBody: string[];
+      if (innerHeight <= 0 || wrappedBody.length === 0) {
+        visibleBody = [];
+      } else if (wrappedBody.length <= innerHeight) {
+        visibleBody = wrappedBody;
+      } else if (/^(?:Search|Filter):/i.test(stripAnsi(wrappedBody[0] ?? '').trim()) && innerHeight >= 2) {
+        visibleBody = [wrappedBody[0]!, ...sliceWindowAroundActive(wrappedBody.slice(1), innerHeight - 1, 'top')];
+      } else {
+        visibleBody = sliceWindowAroundActive(wrappedBody, innerHeight, 'bottom');
+      }
+      for (let i = 0; i < visibleBody.length; i++) {
+        const line = visibleBody[i] ?? '';
+        const pad = ' '.repeat(Math.max(0, innerWidth - visibleLen(line)));
+        setRow(bodyStart + 1 + i, `${border('│')} ${line}${pad} ${border('│')}`);
+      }
+      setRow(bodyStart + 1 + visibleBody.length, border(`╰${'─'.repeat(Math.max(0, cols - 2))}╯`));
     }
   } else if (bodyHeight > 0) {
     const prevSource = popupInput.length === 0 && opts.dock.prevLines && opts.dock.prevLines.length > 0
@@ -306,16 +339,21 @@ export function composeFrame(opts: ComposeFrameOptions): ComposedFrame {
   const divider = renderPromptDivider(cols, useColor, opts.theme);
   setRow(topDividerRow, divider);
 
-  const inputFormatted = formatInputRow(opts.dock, cols, useColor, opts.theme);
+  const inputFormatted = formatInputRow(opts.dock, cols, useColor, opts.theme, overlayFocused);
   setRow(inputRow, inputFormatted.line);
 
   setRow(botDividerRow, divider);
 
   if (opts.dock.ctrlCArmed) {
-    const warn = truncateVisible('press Ctrl+C again to exit', cols);
+    const warn = truncateVisible('  press Ctrl+C again to exit', cols);
     setRow(footerRow, useColor ? `${GREY}${warn}${RESET}` : warn);
+  } else if (overlayFocused) {
+    const navHint = truncateVisible('  up/down move · type filter · enter select · esc close', cols);
+    setRow(footerRow, useColor ? `${GREY}${navHint}${RESET}` : navHint);
   } else {
-    setRow(footerRow, opts.dock.bottomBar);
+    const bar = opts.dock.bottomBar;
+    const barPlain = stripAnsi(bar);
+    setRow(footerRow, barPlain.length > 0 && !barPlain.startsWith('  ') ? `  ${bar}` : bar);
   }
 
   const plainRows = rendered.map((line) => stripAnsi(line));
@@ -326,7 +364,8 @@ export function composeFrame(opts: ComposeFrameOptions): ComposedFrame {
   for (let r = 0; r < rows; r++) {
     parts.push(`\x1b[${r + 1};1H\x1b[2K${rendered[r] ?? ''}`);
   }
-  parts.push(`\x1b[${cursorRow};${cursorCol}H\x1b[?25h${SYNC_END}`);
+  const cursorVis = overlayFocused ? '\x1b[?25l' : '\x1b[?25h';
+  parts.push(`\x1b[${cursorRow};${cursorCol}H${cursorVis}${SYNC_END}`);
 
   return {
     ansi: parts.join(''),

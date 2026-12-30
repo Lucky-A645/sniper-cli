@@ -61,7 +61,7 @@ export interface SlashResult {
   runPrompt?: string; planMode?: boolean; cleared?: boolean;
 }
 
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const VALID_MODES = new Set<AgentMode>(['fast', 'loop', 'orchestrator', 'auto']);
 const VALID_PROTOCOLS = new Set<ProviderProtocol>(['openai', 'anthropic', 'gemini']);
 const EFFORT_LEVELS: EffortLevel[] = ['off', 'low', 'medium', 'high', 'max'];
@@ -1010,7 +1010,7 @@ export async function runCli(argv: string[], io?: CliIO, deps?: CliDeps): Promis
             prompt,
             ...(secret ? { secret: true } : {}),
             onRender: (p, v, s) => {
-              screen!.setDock(buildDock({ promptPrefix: p, input: v, cursor: v.length, secretMask: s, placeholder: '' }));
+              screen!.setDock(buildDock({ promptPrefix: `  ${p}`, input: v, cursor: v.length, secretMask: s, placeholder: '' }));
             },
           });
         } finally {

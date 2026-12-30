@@ -672,15 +672,15 @@ describe('Responsive Terminal UI (src/ui.ts)', () => {
     }
   });
 
-  it('v0.4.0 launches cleanly without setup wall, renders borderless pixel mascot & compact footer, and sorts /connect A-Z', async () => {
-    const hero = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo/app', width: 42, color: false });
+  it('v0.4.1 launches cleanly without setup wall, renders borderless 3-line mascot & compact footer, and sorts /connect A-Z', async () => {
+    const hero = renderWelcomeCard({ version: '0.4.1', mode: 'auto', cwd: '/repo/app', width: 42, color: false });
     const heroLines = hero.split('\n');
-    assert.equal(heroLines.length, 4);
+    assert.equal(heroLines.length, 3);
     assert.ok(!/[╭│╰]/.test(hero), 'hero must be borderless with zero box characters');
-    assert.ok(heroLines[0]?.includes('▄▀▀▀▄') && heroLines[0]?.includes('sniper-cli v0.4.0'));
-    assert.ok(heroLines[1]?.includes('█ ● ● █') && heroLines[1]?.includes('Not connected · type /connect'));
-    assert.ok(heroLines[2]?.includes('▀█▄▄▄█▀') && heroLines[2]?.includes('API Mode'));
-    assert.ok(heroLines[3]?.includes('▀ ▀') && heroLines[3]?.includes('/repo/app'));
+    assert.ok(!hero.includes('API Mode'), 'hero must not contain API Mode');
+    assert.ok(heroLines[0]?.startsWith('   ▄▀▀▀▄ ') && heroLines[0]?.includes('sniper-cli v0.4.1'));
+    assert.ok(heroLines[1]?.startsWith('  █ ▄ ▄ █') && heroLines[1]?.includes('Not connected · /connect'));
+    assert.ok(heroLines[2]?.startsWith('   ▀▀▀▀▀ ') && heroLines[2]?.includes('/repo/app'));
     assertAllLinesFit(hero, 42, 'hero(42)');
 
     const footer = renderFooterBar({ mode: 'auto', tokensUsed: 120, tokenBudget: 6000, backupCount: 0, width: 42, color: false });

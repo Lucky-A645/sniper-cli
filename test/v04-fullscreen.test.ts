@@ -27,14 +27,18 @@ import {
 } from '../src/screen.js';
 import {
   formatDockHintLine,
+  formatMenuLines,
   playBootReveal,
+  renderActivityPulse,
   renderHeroLines,
+  renderPromptPrefix,
+  renderThinkingLine,
   renderWelcomeCard,
   stripAnsi,
   visibleLen,
   type WelcomeInfo,
 } from '../src/ui.js';
-import { saveConfig, type SniperConfig } from '../src/vault.js';
+import { PRESET_PROVIDERS, saveConfig, type SniperConfig } from '../src/vault.js';
 
 const tempDirs: string[] = [];
 
@@ -135,7 +139,7 @@ class FakeScreenStream extends EventEmitter implements ScreenStream {
 
 function makeWelcome(overrides: Partial<WelcomeInfo> = {}): WelcomeInfo {
   return {
-    version: '0.4.0',
+    version: '0.4.1',
     mode: 'auto',
     cwd: '/home/dev/deeply/nested/workspace/super-long-repository-folder-name',
     ...overrides,
@@ -146,7 +150,7 @@ after(async () => {
   await Promise.all(tempDirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
-describe('v0.4.0 Anti-Immediate-Exit & SessionInput Lifecycle', () => {
+describe('v0.4.1 Anti-Immediate-Exit & SessionInput Lifecycle', () => {
   it('completes playBootReveal cleanly in a child node process with zero stdin listeners', () => {
     const uiDistPath = path.join(getRepoRoot(), 'dist', 'src', 'ui.js');
     const uiUrl = pathToFileURL(uiDistPath).href;
@@ -154,10 +158,10 @@ describe('v0.4.0 Anti-Immediate-Exit & SessionInput Lifecycle', () => {
       `import { playBootReveal } from ${JSON.stringify(uiUrl)};`,
       'const chunks = [];',
       'const fakeTty = { isTTY: true, write: (s) => chunks.push(s) };',
-      "await playBootReveal({ version: '0.4.0', mode: 'auto', cwd: '/repo', width: 42, color: true, theme: 'sniper' }, { stream: fakeTty, durationMs: 80 });",
+      "await playBootReveal({ version: '0.4.1', mode: 'auto', cwd: '/repo', width: 42, color: true, theme: 'sniper' }, { stream: fakeTty, durationMs: 80 });",
       "const out = chunks.join('');",
-      "console.log('OPEN=' + out.includes('● ●'));",
-      "console.log('BLINK=' + out.includes('─ ─'));",
+      "console.log('OPEN=' + out.includes('█ ▄ ▄ █'));",
+      "console.log('BLINK=' + out.includes('█ ─── █'));",
       "console.log('SENTINEL=BOOT_REVEAL_OK');",
     ].join('\n');
 
@@ -333,7 +337,7 @@ describe('v0.4.0 Anti-Immediate-Exit & SessionInput Lifecycle', () => {
         secretMask: true,
         promptPrefix: 'Key: ',
         topPill: '• offline · /connect',
-        bottomBar: '⏸ auto mode on (shift+tab to cycle)',
+        bottomBar: '  || auto mode (shift+tab) · /help',
       },
       theme: 'sniper',
       color: true,
@@ -431,7 +435,7 @@ try:
         popup_seen = drain(2.0, stop_on='▸ /')
 
         os.write(master_fd, b'\\x1b[Z')
-        fast_seen = drain(2.0, stop_on='fast mode on')
+        fast_seen = drain(2.0, stop_on='|| fast mode (shift+tab)')
 
         os.write(master_fd, b'\\x1b\\x15')
         drain(0.10)
@@ -585,9 +589,15 @@ describe('v0.4.0 Full-Screen Viewport Geometry (42×18 & 100×30)', () => {
 
         // Bottom dock rows H-3..H stay strictly pinned.
         assert.match(frame.plainRows[rows - 4] ?? '', /^─+$/);
-        assert.ok((frame.plainRows[rows - 3] ?? '').includes('❯ '));
+        assert.ok((frame.plainRows[rows - 3] ?? '').includes('  ❯ '));
         assert.match(frame.plainRows[rows - 2] ?? '', /^─+$/);
-        assert.ok((frame.plainRows[rows - 1] ?? '').includes('plan mode on'));
+        if (item.overlay) {
+          assert.ok((frame.plainRows[rows - 1] ?? '').includes(
+            cols >= 60 ? 'up/down move · type filter · enter select · esc close' : 'up/down move · type filter',
+          ));
+        } else {
+          assert.ok((frame.plainRows[rows - 1] ?? '').includes('|| plan mode (shift+tab)'));
+        }
 
         if (item.popupLines.length > 0) {
           const cap = geo.popupEndRow - geo.popupStartRow + 1;
@@ -610,18 +620,22 @@ describe('v0.4.0 Full-Screen Viewport Geometry (42×18 & 100×30)', () => {
   }
 });
 
-describe('v0.4.0 Themes & Clean-Pipe Guarantees', () => {
-  it('enforces sniper default palette, zero cyan in sniper/oled, and plain no-ANSI minimal theme', () => {
+describe('v0.4.1 Themes & Clean-Pipe Guarantees', () => {
+  it('enforces muted sniper terracotta, oled silver-white, amber warm gold, zero cyan, and plain minimal theme', () => {
     const defaultHero = renderWelcomeCard(makeWelcome({ width: 60, color: true }));
     const sniperHero = renderWelcomeCard(makeWelcome({ width: 60, color: true, theme: 'sniper' }));
-    assert.ok(defaultHero.includes('\x1b[38;5;203m'), 'default theme must emit crimson-coral');
-    assert.ok(defaultHero.includes('\x1b[38;5;214m'), 'default theme must emit warm-amber');
-    assert.ok(sniperHero.includes('\x1b[38;5;203m') && sniperHero.includes('\x1b[38;5;214m'));
+    assert.ok(defaultHero.includes('\x1b[38;5;173m'), 'default theme must emit muted terracotta');
+    assert.ok(!defaultHero.includes('\x1b[38;5;203m') && !defaultHero.includes('\x1b[38;5;214m'));
+    assert.ok(sniperHero.includes('\x1b[38;5;173m'));
     assert.ok(!/\x1b\[(?:36|96)m/.test(sniperHero), 'sniper theme must emit zero cyan');
 
     const oledHero = renderWelcomeCard(makeWelcome({ width: 60, color: true, theme: 'oled' }));
     const oledDock = formatDockHintLine({ mode: 'orchestrator', connected: true, width: 60, color: true, theme: 'oled' });
+    assert.ok(oledHero.includes('\x1b[38;5;252m'), 'oled theme must emit silver-white');
     assert.ok(!/\x1b\[(?:36|96)m/.test(`${oledHero}\n${oledDock.topPill}\n${oledDock.bottomBar}`), 'oled theme must emit zero cyan');
+
+    const amberHero = renderWelcomeCard(makeWelcome({ width: 60, color: true, theme: 'amber' }));
+    assert.ok(amberHero.includes('\x1b[38;5;179m'), 'amber theme must emit muted warm gold');
 
     const minHeroLines = renderHeroLines(makeWelcome({ width: 60, color: true, theme: 'minimal' }));
     const minDock = formatDockHintLine({ mode: 'auto', connected: false, width: 60, color: true, theme: 'minimal' });
@@ -685,7 +699,202 @@ describe('v0.4.0 Themes & Clean-Pipe Guarantees', () => {
   });
 });
 
-describe('v0.4.0 Stage 2 Self-Audit across all 15 src/ files', () => {
+describe('v0.4.1 Luxury Minimalist Polish & Single-Focus Guarantees', () => {
+  const EMOJI_RE = /\p{Extended_Pictographic}|\uFE0F/gu;
+
+  const buildConnectOptions = () => {
+    const sorted = [...PRESET_PROVIDERS].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
+    return [
+      ...sorted.map((p) => ({
+        value: p.id,
+        label: p.name,
+        hint: p.protocol !== 'openai' ? p.protocol : p.requiresKey ? 'API key' : 'local',
+      })),
+      { value: '__custom__', label: 'Custom Provider', hint: 'OpenAI / Anthropic / Gemini' },
+    ];
+  };
+
+  it('emits zero emojis across rendered UI frames and raw UI source files', async () => {
+    const themes = ['sniper', 'oled', 'amber', 'minimal'] as const;
+    const modes = ['auto', 'fast', 'loop', 'orchestrator', 'plan'] as const;
+    const samples: string[] = [];
+
+    for (const theme of themes) {
+      for (const eyes of ['open', 'blink', 'happy'] as const) {
+        samples.push(renderWelcomeCard(makeWelcome({ width: 42, color: true, theme, eyes })));
+        samples.push(renderWelcomeCard(makeWelcome({
+          width: 80, color: true, theme, eyes, provider: 'anthropic', model: 'claude-sonnet-4', protocol: 'anthropic', effort: 'high', branch: 'main', mcpCount: 2,
+        })));
+      }
+      for (const mode of modes) {
+        const dock = formatDockHintLine({ mode, effort: 'high', connected: mode !== 'auto', width: 80, color: true, theme });
+        samples.push(dock.topPill, dock.bottomBar);
+      }
+      const thinking = renderThinkingLine('Checking edge cases', { width: 60, color: true, theme });
+      assert.ok(stripAnsi(thinking).startsWith('... '), `thinking prefix must be "... " for ${theme}`);
+      samples.push(thinking);
+
+      const prefix = renderPromptPrefix(true, theme);
+      assert.equal(stripAnsi(prefix), '  ❯ ', `prompt prefix must have 2-space left gutter for ${theme}`);
+      samples.push(prefix);
+
+      for (let f = 0; f < 4; f++) {
+        samples.push(renderActivityPulse({ frame: f, text: 'Working', elapsedMs: 1200, tokensUsed: 250, width: 60, color: true, theme }));
+      }
+      const popup = getPopupState('/m', 2, [
+        { name: '/mode', description: 'Switch mode' },
+        { name: '/model', description: 'Switch model' },
+      ], []);
+      samples.push(...renderPopupLines(popup, { width: 60, color: true, theme }));
+
+      const menuLines = formatMenuLines('Connect a provider (A-Z)', buildConnectOptions(), { cursor: 0, query: '', pageSize: 10 }, { color: true, width: 38, theme, omitTitle: true });
+      const dock = formatDockHintLine({ mode: 'auto', connected: false, width: 42, color: true, theme });
+      const overlayFrame = composeFrame({
+        cols: 42, rows: 20, hero: makeWelcome({ theme }), transcriptLines: [], scrollOffset: 0,
+        dock: { input: '', cursor: 0, placeholder: 'Try "fix typecheck errors"', overlayTitle: 'Connect a provider (A-Z)', overlayLines: menuLines, topPill: dock.topPill, bottomBar: dock.bottomBar },
+        theme, color: true,
+      });
+      samples.push(...menuLines, overlayFrame.ansi, ...overlayFrame.plainRows);
+    }
+
+    for (const s of samples) {
+      assert.deepEqual(s.match(EMOJI_RE) ?? [], [], `unexpected emoji in rendered output: ${JSON.stringify(stripAnsi(s))}`);
+    }
+
+    const repoRoot = getRepoRoot();
+    for (const rel of ['src/ui.ts', 'src/screen.ts', 'src/input.ts', 'src/index.ts']) {
+      const content = await fs.readFile(path.join(repoRoot, rel), 'utf8');
+      assert.deepEqual(content.match(EMOJI_RE) ?? [], [], `unexpected emoji in ${rel}`);
+    }
+  });
+
+  it('renders /connect overlay title strictly once in the hairline panel border', async () => {
+    const tty = new FakeTtyInput();
+    const session = new SessionInput({ stdin: tty });
+    const stream = new FakeScreenStream(42, 20);
+    const dock = formatDockHintLine({ mode: 'auto', connected: false, width: 42, color: true, theme: 'sniper' });
+    const app = new FullScreenApp({ stream, hero: makeWelcome(), theme: 'sniper', color: true, cols: 42, rows: 20 });
+    app.enter();
+    app.setDock({ input: '', cursor: 0, placeholder: 'Try "fix typecheck errors"', topPill: dock.topPill, bottomBar: dock.bottomBar });
+
+    const selectPromise = session.selectOverlay({
+      title: 'Connect a provider (A-Z)',
+      options: buildConnectOptions(),
+      searchable: true,
+      pageSize: 10,
+      width: 42,
+      color: true,
+      theme: 'sniper',
+      onRender: (title, lines) => app.setOverlay(title, lines),
+    });
+
+    const plainRows = app.getLastPlainRows();
+    const joined = plainRows.join('\n');
+    const occurrences = joined.split('Connect a provider (A-Z)').length - 1;
+    assert.equal(occurrences, 1, `expected /connect title strictly once, found ${occurrences}`);
+    assert.ok(plainRows[5]?.includes('╭─ Connect a provider (A-Z)'), `expected title in row 6 hairline border, got: ${plainRows[5]}`);
+    for (let r = 6; r < 15; r++) {
+      assert.ok(!(plainRows[r] ?? '').includes('Connect a provider (A-Z)'), `title duplicated on row ${r + 1}`);
+    }
+
+    tty.send('\x1b');
+    assert.equal(await selectPromise, null);
+    app.clearOverlay();
+    app.exit();
+    session.dispose();
+  });
+
+  it('replaces blinding invert bar with dark-surface 48;5;236m and aligns right-side provider tags at 42 cols', () => {
+    const options = buildConnectOptions();
+    const requiredTags = ['anthropic', 'gemini', 'API key', 'local'] as const;
+
+    for (const theme of ['sniper', 'oled'] as const) {
+      const innerWidth = 38;
+      const lines = formatMenuLines(
+        'Connect a provider (A-Z)',
+        options,
+        { cursor: 0, query: '', pageSize: 18, scrollOffset: 0 },
+        { color: true, width: innerWidth, theme, omitTitle: true },
+      );
+
+      const activeRow = lines[1] ?? '';
+      assert.ok(activeRow.includes('\x1b[48;5;236m'), `${theme} active menu row must use 48;5;236m`);
+      assert.ok(!activeRow.includes('\x1b[7m'), `${theme} active menu row must not use \\x1b[7m`);
+      for (let i = 0; i < lines.length; i++) {
+        assert.ok(!(lines[i] ?? '').includes('\x1b[7m'), `${theme} row ${i} must not use \\x1b[7m`);
+        if (i !== 1) assert.ok(!(lines[i] ?? '').includes('\x1b[48;5;236m'), `${theme} inactive row ${i} must not highlight`);
+      }
+
+      const menuTagCols = new Set<number>();
+      const seenTags = new Set<string>();
+      for (const line of lines) {
+        const plain = stripAnsi(line);
+        assert.ok(visibleLen(plain) <= innerWidth, `${theme}: menu line overflowed innerWidth=${innerWidth} (got ${visibleLen(plain)})`);
+        const trimmed = plain.trimEnd();
+        for (const tag of requiredTags) {
+          if (trimmed.endsWith(`  ${tag}`)) {
+            menuTagCols.add(visibleLen(trimmed.slice(0, trimmed.length - tag.length)));
+            seenTags.add(tag);
+          }
+        }
+      }
+      assert.deepEqual([...seenTags].sort(), [...requiredTags].sort(), `${theme}: expected all target provider tags`);
+      assert.equal(menuTagCols.size, 1, `${theme}: misaligned tag columns inside innerWidth=${innerWidth}: ${[...menuTagCols]}`);
+
+      const dock = formatDockHintLine({ mode: 'auto', connected: false, width: 42, color: true, theme });
+      const frame = composeFrame({
+        cols: 42, rows: 26, hero: makeWelcome({ theme }), transcriptLines: [], scrollOffset: 0,
+        dock: { input: '', cursor: 0, overlayTitle: 'Connect a provider (A-Z)', overlayLines: lines, topPill: dock.topPill, bottomBar: dock.bottomBar },
+        theme, color: true,
+      });
+      const panelTagCols = new Set<number>();
+      for (const row of frame.plainRows) {
+        assert.ok(visibleLen(row) <= 42, `${theme}: bordered frame row overflowed 42 cols`);
+        for (const tag of requiredTags) {
+          const m = row.match(new RegExp(`^(│ .*  )${tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} +│$`));
+          if (m?.[1]) panelTagCols.add(visibleLen(m[1]));
+        }
+      }
+      assert.equal(panelTagCols.size, 1, `${theme}: misaligned tag columns inside bordered 42-col panel: ${[...panelTagCols]}`);
+    }
+  });
+
+  it('keeps single focus while selection overlay is open and restores cursor on clear or prompt/secret input', () => {
+    const dock = formatDockHintLine({ mode: 'auto', connected: false, width: 80, color: true, theme: 'sniper' });
+    const placeholder = 'Try "fix typecheck errors"';
+    const overlayLines = formatMenuLines('Connect a provider (A-Z)', buildConnectOptions(), { cursor: 0, query: '', pageSize: 6 }, { color: true, width: 76, theme: 'sniper', omitTitle: true });
+
+    const withOverlay = composeFrame({
+      cols: 80, rows: 22, hero: makeWelcome(), transcriptLines: [], scrollOffset: 0,
+      dock: { input: '', cursor: 0, placeholder, overlayTitle: 'Connect a provider (A-Z)', overlayLines, topPill: dock.topPill, bottomBar: dock.bottomBar },
+      theme: 'sniper', color: true,
+    });
+    assert.ok(!(withOverlay.plainRows[withOverlay.geometry.inputRow - 1] ?? '').includes(placeholder), 'placeholder must be suppressed during overlay');
+    assert.ok(withOverlay.ansi.includes('\x1b[?25l'), 'cursor must be hidden while selection overlay is active');
+    assert.ok(!withOverlay.ansi.includes('\x1b[?25h'), 'cursor-show must not be emitted while selection overlay is active');
+    assert.ok((withOverlay.plainRows[21] ?? '').includes('up/down move · type filter · enter select · esc close'));
+
+    const cleared = composeFrame({
+      cols: 80, rows: 22, hero: makeWelcome(), transcriptLines: [], scrollOffset: 0,
+      dock: { input: '', cursor: 0, placeholder, topPill: dock.topPill, bottomBar: dock.bottomBar },
+      theme: 'sniper', color: true,
+    });
+    assert.ok((cleared.plainRows[cleared.geometry.inputRow - 1] ?? '').includes(placeholder));
+    assert.ok(cleared.ansi.includes('\x1b[?25h'), 'cursor must be restored after overlay clears');
+    assert.ok(!cleared.ansi.includes('\x1b[?25l'));
+    assert.ok((cleared.plainRows[21] ?? '').includes('|| auto mode (shift+tab) · /help'));
+
+    const withPromptPrefix = composeFrame({
+      cols: 80, rows: 22, hero: makeWelcome(), transcriptLines: [], scrollOffset: 0,
+      dock: { input: '', cursor: 0, placeholder, promptPrefix: '  API key: ', secretMask: true, overlayTitle: 'Connect a provider (A-Z)', overlayLines, topPill: dock.topPill, bottomBar: dock.bottomBar },
+      theme: 'sniper', color: true,
+    });
+    assert.ok(withPromptPrefix.ansi.includes('\x1b[?25h'), 'cursor must be restored when promptPrefix/secretMask is active');
+    assert.ok(!withPromptPrefix.ansi.includes('\x1b[?25l'));
+  });
+});
+
+describe('v0.4.1 Stage 2 Self-Audit across all 15 src/ files', () => {
   it('passes with ok: true, filesScanned: 15, and zero findings', async () => {
     const res = await scanProjectZeroToken(getRepoRoot(), { scanDir: 'src' });
     assert.equal(res.filesScanned, 15);

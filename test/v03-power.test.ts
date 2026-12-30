@@ -117,18 +117,18 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
 
     for (const eyes of ['open', 'blink', 'happy'] as const) {
       const card = renderWelcomeCard({
-        version: '0.4.0', provider: 'gemini', model: 'gemini-2.5-flash',
+        version: '0.4.1', provider: 'gemini', model: 'gemini-2.5-flash',
         protocol: 'gemini', effort: 'high', branch: 'feat/oled-v04',
         mode: 'orchestrator', cwd: longCwd, eyes, width: 42, color: true, theme: 'oled',
       });
-      const eyeGlyph = eyes === 'open' ? '● ●' : eyes === 'blink' ? '─ ─' : '^ ^';
+      const eyeGlyph = eyes === 'open' ? '█ ▄ ▄ █' : eyes === 'blink' ? '█ ─── █' : '█ ▀ ▀ █';
       assert.ok(card.includes(eyeGlyph));
       assertFits(card, 42, `welcome(${eyes},42)`);
     }
 
     for (const width of [42, 100]) {
       const samples: Array<[string, string]> = [
-        ['welcome', renderWelcomeCard({ version: '0.4.0', provider: 'openrouter', model: 'very-long-model-name:free', protocol: 'anthropic', effort: 'max', branch: 'feature/very-long-branch-name', mode: 'orchestrator', cwd: longCwd, width, color: true, theme: 'oled' })],
+        ['welcome', renderWelcomeCard({ version: '0.4.1', provider: 'openrouter', model: 'very-long-model-name:free', protocol: 'anthropic', effort: 'max', branch: 'feature/very-long-branch-name', mode: 'orchestrator', cwd: longCwd, width, color: true, theme: 'oled' })],
         ['box', renderBox('A very long box title exceeding Termux mobile width', ['word '.repeat(25)], { width, color: true, theme: 'oled' })],
         ['footer', renderFooterBar({ mode: 'orchestrator', effort: 'high', branch: 'feature/very-long-branch', tokensUsed: 4200, tokenBudget: 16000, backupCount: 4, mcpCount: 2, width, color: true, theme: 'oled' })],
         ['thinking', renderThinkingLine('Analyzing repository layout and checking edge cases across modules', { width, color: true, theme: 'oled' })],
@@ -146,9 +146,9 @@ describe('v0.3.0 Pure OLED UI, Mascot & Responsive Widths', () => {
   });
 
   it('supports amber & minimal themes and keeps -p/--print/--non-interactive completely plain', async () => {
-    const amber = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'amber' });
-    assert.ok(/\x1b\[(?:1;)?33m/.test(amber), 'amber theme must emit amber ANSI');
-    const minimal = renderWelcomeCard({ version: '0.4.0', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'minimal' });
+    const amber = renderWelcomeCard({ version: '0.4.1', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'amber' });
+    assert.ok(amber.includes('\x1b[38;5;179m'), 'amber theme must emit muted warm gold ANSI');
+    const minimal = renderWelcomeCard({ version: '0.4.1', mode: 'auto', cwd: '/repo', width: 60, color: true, theme: 'minimal' });
     assert.ok(!/[╭│╰]/.test(minimal), 'minimal theme must emit no box borders');
     assert.ok(!minimal.includes('\x1b['), 'minimal theme must emit no ANSI escapes');
 
@@ -217,8 +217,9 @@ describe('Live / and @ autocomplete popup (src/input.ts)', () => {
     assert.equal(plain.kind, 'none');
 
     const rendered = renderPopupLines(slash, { width: 50, color: true, theme: 'oled' });
-    assert.ok(rendered[0]?.includes('\x1b[7m'), 'active popup row must use inverted monochrome');
-    assert.ok(!rendered[1]?.includes('\x1b[7m'));
+    assert.ok(rendered[0]?.includes('\x1b[48;5;236m'), 'active popup row must use dark-surface highlight');
+    assert.ok(!rendered[0]?.includes('\x1b[7m'), 'active popup row must not use blinding invert');
+    assert.ok(!rendered[1]?.includes('\x1b[48;5;236m') && !rendered[1]?.includes('\x1b[7m'));
     assertFits(rendered.join('\n'), 50, 'popup(50)');
   });
 });
